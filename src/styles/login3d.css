@@ -1,0 +1,480 @@
+.lg-wrap {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 28px 20px;
+  background: var(--bg);
+  position: relative;
+  overflow: hidden;
+}
+
+/* Cursor-reactive dot grid & radial spotlight */
+.lg-bg-dots {
+  position: fixed;
+  inset: 0;
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--ink) 16%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 24px 24px;
+  mask-image: radial-gradient(
+    420px circle at var(--mx, 50%) var(--my, 45%),
+    rgba(0, 0, 0, 0.75),
+    rgba(0, 0, 0, 0.14) 55%,
+    transparent 85%
+  );
+  pointer-events: none;
+}
+
+.lg-bg-glow {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(
+    520px circle at var(--mx, 50%) var(--my, 45%),
+    color-mix(in srgb, var(--ac) 11%, transparent),
+    color-mix(in srgb, #17b6a0 6%, transparent) 42%,
+    transparent 72%
+  );
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+.lg-theme {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  z-index: 30;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+
+.lg-theme:hover {
+  transform: rotate(22deg) scale(1.06);
+  border-color: var(--ac);
+}
+
+.lg-shell {
+  width: min(1020px, 100%);
+  display: grid;
+  grid-template-columns: 1fr 440px;
+  gap: 44px;
+  align-items: center;
+  position: relative;
+  z-index: 2;
+}
+
+/* Left Showcase */
+.lg-showcase {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.lg-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  font-weight: 700;
+  font-size: 20px;
+  letter-spacing: -0.025em;
+  align-self: flex-start;
+}
+
+.lg-showcase h1 {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.14;
+  max-width: 460px;
+}
+
+/* Interactive 2D Workforce Constellation Canvas */
+.lg-constellation {
+  position: relative;
+  width: 100%;
+  max-width: 460px;
+  height: 272px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--sf) 84%, transparent);
+  border: 1px solid var(--ln);
+  box-shadow: var(--sh);
+  overflow: hidden;
+  backdrop-filter: blur(10px);
+  transition: border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.lg-constellation:hover {
+  border-color: color-mix(in srgb, var(--ac) 36%, var(--ln));
+  box-shadow: 0 22px 46px -22px rgba(24, 28, 70, 0.2);
+}
+
+.lg-constellation svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.lg-link {
+  stroke: var(--ln);
+  stroke-width: 1.6;
+  stroke-dasharray: 4 4;
+  transition: stroke 0.22s ease, stroke-width 0.22s ease, stroke-dashoffset 0.5s ease;
+}
+
+.lg-link.active {
+  stroke: var(--ac);
+  stroke-width: 2.2;
+  stroke-dasharray: none;
+}
+
+.lg-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--ln);
+  background: var(--sf);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 6px 16px -8px rgba(15, 18, 40, 0.16);
+  transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.lg-node i {
+  font-style: normal;
+  font-size: 13px;
+  color: var(--ac);
+}
+
+.lg-node:hover,
+.lg-node.on {
+  transform: translate(-50%, -50%) scale(1.08);
+  border-color: var(--ac);
+  background: var(--acs);
+  color: var(--ac);
+  box-shadow: 0 12px 26px -10px color-mix(in srgb, var(--ac) 45%, transparent);
+}
+
+.lg-hub {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, var(--ac), #17b6a0);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+  box-shadow: 0 16px 32px -12px color-mix(in srgb, var(--ac) 65%, transparent);
+  transition: transform 0.22s ease, box-shadow 0.22s ease;
+}
+
+.lg-constellation:hover .lg-hub {
+  transform: translate(-50%, -50%) scale(1.05);
+}
+
+.lg-hub-status {
+  position: absolute;
+  bottom: 12px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font: 500 11px var(--font-mono);
+  color: var(--mu);
+  pointer-events: none;
+}
+
+.lg-hub-status b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.lg-pillars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lg-pillar-pill {
+  padding: 6px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--ln);
+  background: var(--sf);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mu);
+  transition: border-color 0.18s ease, color 0.18s ease, transform 0.18s ease, background 0.18s ease;
+}
+
+.lg-pillar-pill:hover {
+  border-color: var(--ac);
+  color: var(--ac);
+  background: var(--acs);
+  transform: translateY(-2px);
+}
+
+/* Auth Card with Cursor-Tracked Spotlight Border */
+.lg-card {
+  width: 100%;
+  background: var(--sf);
+  border: 1px solid var(--ln);
+  border-radius: 18px;
+  padding: 26px 28px;
+  box-shadow: var(--sh);
+  position: relative;
+  overflow: hidden;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.lg-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    320px circle at var(--cx, 50%) var(--cy, 20%),
+    color-mix(in srgb, var(--ac) 8%, transparent),
+    transparent 70%
+  );
+  opacity: 0;
+  transition: opacity 0.24s ease;
+  pointer-events: none;
+}
+
+.lg-card:hover {
+  border-color: color-mix(in srgb, var(--ac) 34%, var(--ln));
+}
+
+.lg-card:hover::before {
+  opacity: 1;
+}
+
+.lg-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--sf2);
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--ln);
+  margin-bottom: 18px;
+  position: relative;
+}
+
+.lg-tabs button {
+  border: 0;
+  background: none;
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-weight: 600;
+  color: var(--mu);
+  transition: color 0.16s ease, background 0.16s ease;
+}
+
+.lg-tabs button:hover:not(.on) {
+  color: var(--ink);
+}
+
+.lg-tabs button.on {
+  background: var(--sf);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.lg-card h2 {
+  margin: 0 0 4px;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.lg-sub {
+  margin: 0 0 16px;
+  color: var(--mu);
+  font-size: 13px;
+}
+
+.lg-field {
+  display: block;
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mu);
+}
+
+.lg-field input,
+.lg-field select {
+  margin-top: 5px;
+  width: 100%;
+  border: 1px solid var(--ln);
+  background: var(--sf2);
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: var(--ink);
+  font-weight: 400;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.lg-field input:hover,
+.lg-field select:hover {
+  border-color: color-mix(in srgb, var(--ac) 40%, var(--ln));
+}
+
+.lg-field input:focus,
+.lg-field select:focus {
+  background: var(--sf);
+  border-color: var(--ac);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ac) 16%, transparent);
+  outline: none;
+}
+
+.lg-pw-wrap {
+  position: relative;
+  margin-top: 5px;
+}
+
+.lg-pw-wrap input {
+  margin-top: 0;
+  padding-right: 60px;
+}
+
+.lg-pw-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: none;
+  color: var(--ac);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 6px;
+}
+
+.lg-submit {
+  width: 100%;
+  justify-content: center;
+  padding: 11px 16px;
+  font-size: 14px;
+  margin-top: 6px;
+  position: relative;
+  overflow: hidden;
+}
+
+.lg-submit::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.24) 50%, transparent 70%);
+  transform: translateX(-100%);
+  transition: transform 0.55s ease;
+}
+
+.lg-submit:hover::after {
+  transform: translateX(100%);
+}
+
+.lg-err {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bds);
+  color: var(--bd);
+  border: 1px solid color-mix(in srgb, var(--bd) 45%, transparent);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.lg-roles {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ln);
+}
+
+.lg-roles-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  font: 500 10.5px var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--mu);
+}
+
+.lg-role-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.lg-role-btn {
+  border: 1px solid var(--ln);
+  background: var(--sf2);
+  border-radius: 10px;
+  padding: 7px 10px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.lg-role-btn:hover,
+.lg-role-btn.on {
+  border-color: var(--ac);
+  background: var(--acs);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 18px -10px color-mix(in srgb, var(--ac) 40%, transparent);
+}
+
+.lg-role-btn b {
+  display: block;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.lg-role-btn small {
+  display: block;
+  font: 400 10.5px var(--font-mono);
+  color: var(--mu);
+}
+
+.lg-role-arrow {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ac);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.lg-role-btn:hover .lg-role-arrow,
+.lg-role-btn.on .lg-role-arrow {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+@media (max-width: 900px) {
+  .lg-shell {
+    grid-template-columns: 1fr;
+    gap: 24px;
+    max-width: 440px;
+  }
+  .lg-showcase h1 {
+    font-size: 26px;
+  }
+  .lg-constellation {
+    display: none;
+  }
+}

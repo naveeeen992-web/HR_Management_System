@@ -1,0 +1,64 @@
+:root {
+  --bg: #f6f5f1;
+  --sf: #ffffff;
+  --sf2: #faf9f6;
+  --ink: #17181c;
+  --mu: #6c6f7a;
+  --ln: #e6e3dc;
+  --ac: #3f3bd6;
+  --acs: #ecebfd;
+  --ok: #12805c;
+  --oks: #e3f4ec;
+  --wn: #a86400;
+  --wns: #fcf0d9;
+  --bd: #c93a33;
+  --bds: #fbe6e4;
+  --sh: 0 1px 2px rgba(20, 20, 30, 0.05), 0 10px 28px -14px rgba(20, 20, 30, 0.14);
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --bg: #0e0f13;
+  --sf: #16171c;
+  --sf2: #1b1c22;
+  --ink: #ececf0;
+  --mu: #9a9dab;
+  --ln: #2a2c34;
+  --ac: #8d8aff;
+  --acs: #23224a;
+  --ok: #3ecf9a;
+  --oks: #0f2f24;
+  --wn: #f0b34a;
+  --wns: #33270f;
+  --bd: #ff7b73;
+  --bds: #381817;
+  --sh: none;
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #0e0f13;
+    --sf: #16171c;
+    --sf2: #1b1c22;
+    --ink: #ececf0;
+    --mu: #9a9dab;
+    --ln: #2a2c34;
+    --ac: #8d8aff;
+    --acs: #23224a;
+    --ok: #3ecf9a;
+    --oks: #0f2f24;
+    --wn: #f0b34a;
+    --wns: #33270f;
+    --bd: #ff7b73;
+    --bds: #381817;
+    --sh: none;
+    color-scheme: dark;
+  }
+}
+
