@@ -10,6 +10,7 @@ services:
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./postgres-init.sql:/docker-entrypoint-initdb.d/01-schemas.sql:ro
+      - ./postgres-rls-partitioning.sql:/docker-entrypoint-initdb.d/02-rls-partitioning.sql:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     healthcheck:
@@ -24,7 +25,7 @@ services:
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -45,12 +46,33 @@ services:
       redis:
         condition: service_healthy
     environment:
-      APP_ENV: production
+      APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-nuvam}:${POSTGRES_PASSWORD:-nuvam_secure_pw}@postgres:5432/${POSTGRES_DB:-nuvamos}
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-change-this-32-byte-production-secret}
+      OCI_S3_ENDPOINT: ${OCI_S3_ENDPOINT:-}
+      OCI_S3_REGION: ${OCI_S3_REGION:-ap-hyderabad-1}
+      OCI_S3_ACCESS_KEY: ${OCI_S3_ACCESS_KEY:-}
+      OCI_S3_SECRET_KEY: ${OCI_S3_SECRET_KEY:-}
+      OCI_NAMESPACE: ${OCI_NAMESPACE:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_WEBHOOK_URL: ${WHATSAPP_WEBHOOK_URL:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-rzp-dev-webhook-secret}
+      AUTH_RATE_LIMIT_LOGIN: ${AUTH_RATE_LIMIT_LOGIN:-10/minute}
+      AUTH_RATE_LIMIT_REGISTER: ${AUTH_RATE_LIMIT_REGISTER:-5/minute}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   worker:
     build:
@@ -65,8 +87,15 @@ services:
         condition: service_healthy
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info"]
     environment:
+      APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-nuvam}:${POSTGRES_PASSWORD:-nuvam_secure_pw}@postgres:5432/${POSTGRES_DB:-nuvamos}
       REDIS_URL: redis://redis:6379/0
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      OCI_S3_ENDPOINT: ${OCI_S3_ENDPOINT:-}
+      OCI_S3_ACCESS_KEY: ${OCI_S3_ACCESS_KEY:-}
+      OCI_S3_SECRET_KEY: ${OCI_S3_SECRET_KEY:-}
 
   beat:
     build:
@@ -78,14 +107,32 @@ services:
       - redis
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "beat", "--loglevel=info"]
     environment:
+      APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-nuvam}:${POSTGRES_PASSWORD:-nuvam_secure_pw}@postgres:5432/${POSTGRES_DB:-nuvamos}
       REDIS_URL: redis://redis:6379/0
+
+  web:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile.web
+    container_name: nuvamos-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5173}:80"
 
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: nuvamos-tunnel
     restart: unless-stopped
     profiles: ["tunnel"]
+    depends_on:
+      - web
+      - api
+    volumes:
+      - ./cloudflared-config.yml:/etc/cloudflared/config.yml:ro
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
@@ -93,4 +140,3 @@ services:
 volumes:
   pg_data:
   redis_data:
-

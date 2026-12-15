@@ -54,11 +54,11 @@ export const INITIAL_ACCESS: Record<RoleName, AccessLevel[]> = {
 };
 
 export function getAccessLevel(
-  matrix: Record<RoleName, AccessLevel[]>,
-  role: RoleName,
+  matrix: Record<string, AccessLevel[]>,
+  role: string,
   moduleId: ModuleId,
 ): AccessLevel {
-  return matrix[role][moduleId - 1] ?? 'N';
+  return matrix[role]?.[moduleId - 1] ?? 'N';
 }
 
 export const ACCESS_META: Record<AccessLevel, { label: string; tone: 'ok' | 'wn' | 'bd' | '' }> = {

@@ -1,0 +1,11 @@
+name: local_auth
+description: Local MethodChannel biometric authentication wrapper for Android BiometricPrompt and iOS LAContext.
+version: 2.3.0
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter

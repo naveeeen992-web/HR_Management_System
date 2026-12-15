@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 import app.domains.models_registry  # noqa: F401
 from app.core.config import get_settings
-from app.core.database import Base
+from app.core.database import ALL_SCHEMAS, Base
 
 config = context.config
 if config.config_file_name is not None:
@@ -33,6 +33,12 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection) -> None:
+    if connection.dialect.name == "postgresql":
+        from sqlalchemy import text
+
+        for schema in ALL_SCHEMAS:
+            connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
+        connection.commit()
     context.configure(connection=connection, target_metadata=target_metadata, include_schemas=True)
     with context.begin_transaction():
         context.run_migrations()

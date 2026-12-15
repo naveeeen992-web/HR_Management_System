@@ -31,7 +31,7 @@ from app.domains.finance.models import (
     Payslip,
 )
 from app.domains.finance.schemas import BankCsvImportIn, CreditNoteCreateIn, GrantSpendIn, InvoicePaymentIn
-from app.domains.hrms.models import AttendanceLog, EmployeeProfile, LeaveRequest
+from app.domains.hrms.models import AttendanceLock, AttendanceLog, EmployeeProfile, LeaveRequest
 from app.domains.iam_audit.models import NotificationItem, User, WebhookDelivery
 from app.domains.infra.models import CloudResource
 from app.domains.internships.models import Intern
@@ -403,6 +403,8 @@ async def generate_payroll_batch(
     interns = (await db.scalars(select(Intern).where(Intern.status == "Active"))).all()
     leaves = (await db.scalars(select(LeaveRequest).where(LeaveRequest.status == "Approved"))).all()
     attendance = (await db.scalars(select(AttendanceLog))).all()
+    att_lock = await db.scalar(select(AttendanceLock).where(AttendanceLock.period_label == period_label))
+    locked_lops = (att_lock.lop_summary_json or {}) if att_lock else {}
 
     approved_leave_days: dict[str, int] = {}
     for lv in leaves:
@@ -413,8 +415,11 @@ async def generate_payroll_batch(
     total = Decimal("0.00")
     for emp in staff:
         leave_days = approved_leave_days.get(emp.full_name, 0)
-        # Paid casual quota = 1 day/month; excess approved leaves count as LOP
-        lop_days = max(0, leave_days - 1) if emp.full_name in attendance_users or leave_days > 1 else 0
+        if emp.full_name in locked_lops:
+            lop_days = int(locked_lops[emp.full_name])
+        else:
+            # Paid casual quota = 1 day/month; excess approved leaves count as LOP
+            lop_days = max(0, leave_days - 1) if emp.full_name in attendance_users or leave_days > 1 else 0
         payable_days = max(0, 30 - lop_days)
         base_gross = Decimal("68000.00")
         gross_pay = _q(base_gross * Decimal(payable_days) / Decimal(30))

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type {
   AlertBlock,
+  AnnualStatutoryEvent,
   CalendarBlock,
   CardGridBlock,
   ChecklistBlock,
@@ -16,10 +17,18 @@ export function DataTable({
   block,
   rowsOverride,
   onRowClick,
+  actionLabel,
+  onAction,
+  secondaryActionLabel,
+  onSecondaryAction,
 }: {
   block: TableBlock;
   rowsOverride?: string[][];
   onRowClick: (block: TableBlock, row: string[], rowIndex: number) => void;
+  actionLabel?: string;
+  onAction?: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryAction?: () => void;
 }) {
   const filters = block.filter ? ['All', ...block.filter.split(',')] : [];
   const [activeFilter, setActiveFilter] = useState('All');
@@ -32,20 +41,32 @@ export function DataTable({
     <section className="c full">
       <div className="th">
         <h3>{block.title}</h3>
-        {filters.length > 0 && (
-          <div className="ch">
-            {filters.map((f) => (
-              <button
-                key={f}
-                type="button"
-                className={`chip${activeFilter === f ? ' on' : ''}`}
-                onClick={() => setActiveFilter(f)}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
-        )}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {filters.length > 0 && (
+            <div className="ch">
+              {filters.map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`chip${activeFilter === f ? ' on' : ''}`}
+                  onClick={() => setActiveFilter(f)}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+          )}
+          {secondaryActionLabel && onSecondaryAction && (
+            <button type="button" className="sec" style={{ fontSize: 12, padding: '4px 10px' }} onClick={onSecondaryAction}>
+              {secondaryActionLabel}
+            </button>
+          )}
+          {actionLabel && onAction && (
+            <button type="button" className="sec" style={{ fontSize: 12, padding: '4px 10px' }} onClick={onAction}>
+              {actionLabel}
+            </button>
+          )}
+        </div>
       </div>
       <div className="tw">
         <table>
@@ -78,11 +99,13 @@ export function KanbanBoard({
   columnsOverride,
   onMoveCard,
   onCardClick,
+  onImportCsv,
 }: {
   block: KanbanBlock;
   columnsOverride?: KanbanColumn[];
   onMoveCard: (boardId: string, cardId: string, fromCol: string, toCol: string) => void;
   onCardClick: (card: KanbanCard, columnName: string) => void;
+  onImportCsv?: () => void;
 }) {
   const columns = columnsOverride ?? block.columns;
   const [dragInfo, setDragInfo] = useState<{ cardId: string; fromCol: string } | null>(null);
@@ -90,7 +113,14 @@ export function KanbanBoard({
 
   return (
     <section className="c full">
-      <h3>{block.title}</h3>
+      <div className="th">
+        <h3>{block.title}</h3>
+        {onImportCsv && (
+          <button type="button" className="sec" style={{ fontSize: 12, padding: '4px 10px' }} onClick={onImportCsv}>
+            ⇩ Import CSV Leads (LinkedIn / Apollo / Crunchbase)
+          </button>
+        )}
+      </div>
       <div className="kb">
         {columns.map((col) => (
           <div
@@ -170,7 +200,16 @@ export function Checklist({
   );
 }
 
-export function CalendarView({ block }: { block: CalendarBlock }) {
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function CalendarView({
+  block,
+  annualEvents,
+}: {
+  block: CalendarBlock;
+  annualEvents?: AnnualStatutoryEvent[];
+}) {
+  const [viewMode, setViewMode] = useState<'monthly' | 'annual'>('monthly');
   const daysOfWeek = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
   const byDay = new Map<number, typeof block.events>();
   for (const ev of block.events) {
@@ -181,28 +220,74 @@ export function CalendarView({ block }: { block: CalendarBlock }) {
 
   return (
     <section className="c full">
-      <h3>{block.title} · Dec 2026</h3>
-      <div className="cal">
-        {daysOfWeek.map((d, i) => (
-          <b key={i}>{d}</b>
-        ))}
-        <u />
-        <u />
-        {Array.from({ length: 31 }, (_, i) => {
-          const day = i + 1;
-          const evs = byDay.get(day) ?? [];
-          return (
-            <div key={day} className={day === 6 ? 'td' : ''}>
-              <span>{day}</span>
-              {evs.map((e, idx) => (
-                <em key={idx} className={e.tone}>
-                  {e.label}
-                </em>
-              ))}
-            </div>
-          );
-        })}
+      <div className="th">
+        <h3>{block.title} · {viewMode === 'annual' ? 'Annual FY Calendar' : 'Dec 2026'}</h3>
+        {annualEvents && annualEvents.length > 0 && (
+          <div className="ch">
+            <button
+              type="button"
+              className={`chip${viewMode === 'monthly' ? ' on' : ''}`}
+              onClick={() => setViewMode('monthly')}
+            >
+              Monthly
+            </button>
+            <button
+              type="button"
+              className={`chip${viewMode === 'annual' ? ' on' : ''}`}
+              onClick={() => setViewMode('annual')}
+            >
+              Annual (12M)
+            </button>
+          </div>
+        )}
       </div>
+      {viewMode === 'annual' && annualEvents ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 10 }}>
+          {MONTH_NAMES.map((mName, idx) => {
+            const mNum = idx + 1;
+            const evs = annualEvents.filter((e) => e.month === mNum);
+            return (
+              <div key={mName} style={{ border: '1px solid var(--ln)', borderRadius: 8, padding: 10 }}>
+                <b style={{ fontSize: 12, color: 'var(--mu)' }}>{mName}</b>
+                <div style={{ marginTop: 6, display: 'grid', gap: 4 }}>
+                  {evs.length === 0 ? (
+                    <small style={{ color: 'var(--mu)' }}>Monthly GST</small>
+                  ) : (
+                    evs.map((e, k) => (
+                      <div key={k} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, gap: 4 }}>
+                        <span>{e.day} {mName} · {e.label}</span>
+                        <Badge value={e.status} />
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="cal">
+          {daysOfWeek.map((d, i) => (
+            <b key={i}>{d}</b>
+          ))}
+          <u />
+          <u />
+          {Array.from({ length: 31 }, (_, i) => {
+            const day = i + 1;
+            const evs = byDay.get(day) ?? [];
+            return (
+              <div key={day} className={day === 6 ? 'td' : ''}>
+                <span>{day}</span>
+                {evs.map((e, idx) => (
+                  <em key={idx} className={e.tone}>
+                    {e.label}
+                  </em>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
@@ -210,13 +295,26 @@ export function CalendarView({ block }: { block: CalendarBlock }) {
 export function CardGrid({
   block,
   onCardClick,
+  actionLabel,
+  onAction,
 }: {
   block: CardGridBlock;
   onCardClick: (title: string, subtitle?: string, detail?: string) => void;
+  actionLabel?: string;
+  onAction?: () => void;
 }) {
   return (
     <section className="c full">
-      {block.title && <h3>{block.title}</h3>}
+      {(block.title || actionLabel) && (
+        <div className="th" style={{ marginBottom: 8 }}>
+          <h3 style={{ margin: 0 }}>{block.title || 'Directory'}</h3>
+          {actionLabel && onAction && (
+            <button type="button" className="sec" style={{ fontSize: 12, padding: '4px 10px' }} onClick={onAction}>
+              {actionLabel}
+            </button>
+          )}
+        </div>
+      )}
       <div className="cds">
         {block.cards.map((card) => {
           const initials = card.title
@@ -243,18 +341,50 @@ export function CardGrid({
   );
 }
 
-export function ActivityFeed({ block }: { block: FeedBlock }) {
+export function ActivityFeed({
+  block,
+  itemsOverride,
+  onCreateFollowup,
+}: {
+  block: FeedBlock;
+  itemsOverride?: {
+    id?: string;
+    actor: string;
+    account_name?: string;
+    message: string;
+    time: string;
+    follow_up_task_id?: string | null;
+  }[];
+  onCreateFollowup?: (interactionId: string) => void;
+}) {
+  const items = itemsOverride ?? block.items;
   return (
     <section className="c">
       <h3>{block.title}</h3>
       <ul className="fd">
-        {block.items.map((item, idx) => (
-          <li key={idx}>
-            <i className="av">{item.actor[0]}</i>
-            <div>
-              <b>{item.actor}</b> {item.message}
-              <small>{item.time}</small>
+        {items.map((item, idx) => (
+          <li key={item.id ?? idx} style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+              <i className="av">{item.actor[0]}</i>
+              <div>
+                <b>{item.actor}</b> {item.message}
+                <small>{item.time}</small>
+              </div>
             </div>
+            {onCreateFollowup && item.id && (
+              item.follow_up_task_id ? (
+                <Badge value={item.follow_up_task_id} />
+              ) : (
+                <button
+                  type="button"
+                  className="sec"
+                  style={{ fontSize: 11, padding: '3px 8px', whiteSpace: 'nowrap' }}
+                  onClick={() => onCreateFollowup(item.id!)}
+                >
+                  + Create Follow-Up Task
+                </button>
+              )
+            )}
           </li>
         ))}
       </ul>

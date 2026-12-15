@@ -83,3 +83,9 @@ class BankLineMatchIn(BaseModel):
 class GrantSpendIn(BaseModel):
     amount: Decimal = Field(gt=0)
     description: str = Field(min_length=2, max_length=160)
+
+
+class ExpenseReceiptUploadIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=120)
+    content_base64: str = Field(min_length=4)
+    content_type: str = Field(default="image/jpeg", max_length=80)

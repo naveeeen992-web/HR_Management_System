@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
 from app.core.config import get_settings
+from app.core.integrations import send_email_message, send_whatsapp_message
 from app.core.ws import event_hub
 from app.domains.compliance.models import ComplianceObligation, Grant
 from app.domains.crm.models import Quotation
@@ -331,7 +332,7 @@ def compute_utilization_heatmap(
 def classify_statutory_window(
     obligations: list[ComplianceObligation], now_dt: datetime | None = None
 ) -> list[dict[str, Any]]:
-    """Compute live countdown days and T-14/T-7/T-1 alert windows for compliance obligations."""
+    """Compute live countdown days and T-30/T-15/T-5 alert windows for compliance obligations."""
     now = _as_utc_naive(now_dt or datetime.now(UTC), datetime.now(UTC).replace(tzinfo=None))
     ref_date = now.date()
     results: list[dict[str, Any]] = []
@@ -348,18 +349,15 @@ def classify_statutory_window(
             continue
         due_dt = parse_short_date(ob.due_label, ref_date + timedelta(days=30), ref_date)
         days_left = (due_dt - ref_date).days
-        if days_left <= 1:
-            tier = "T-1"
-            win_lbl = f"{max(0, days_left)} day (T-1)"
-        elif days_left <= 7:
-            tier = "T-7"
-            win_lbl = f"{days_left} days (T-7)"
-        elif days_left <= 14:
-            tier = "T-14"
-            win_lbl = f"{days_left} days (T-14)"
+        if days_left <= 5:
+            tier = "T-5"
+            win_lbl = f"{max(0, days_left)} day(s) (T-5)"
+        elif days_left <= 15:
+            tier = "T-15"
+            win_lbl = f"{days_left} days (T-15)"
         elif days_left <= 30:
-            tier = "30d"
-            win_lbl = f"{days_left} days (≤30d)"
+            tier = "T-30"
+            win_lbl = f"{days_left} days (T-30)"
         elif days_left <= 60:
             tier = "60d"
             win_lbl = f"{days_left} days (≤60d)"
@@ -371,7 +369,7 @@ def classify_statutory_window(
                 "obligation": ob,
                 "days_left": days_left,
                 "window_label": win_lbl,
-                "alert_tier": tier if days_left <= 14 else None,
+                "alert_tier": tier if days_left <= 30 else None,
             }
         )
     return results
@@ -739,39 +737,28 @@ async def execute_daily_executive_digest(
     delivery_status = "Simulated"
     channels_used: list[str] = []
 
-    if settings.smtp_host:
-        try:
-            msg = EmailMessage()
-            msg["Subject"] = f"PeopleSync 09:00 IST Digest · {ist_now.strftime('%d %b %Y')}"
-            msg["From"] = settings.smtp_user or "peoplesync@nuvam.in"
-            msg["To"] = ", ".join(settings.digest_recipients)
-            msg.set_content(summary_text)
-            await asyncio.to_thread(
-                _send_smtp_sync,
-                settings.smtp_host,
-                settings.smtp_port,
-                settings.smtp_user,
-                settings.smtp_password,
-                msg,
-            )
+    if settings.resend_api_key or settings.smtp_host:
+        email_res = await send_email_message(
+            recipients=settings.digest_recipients,
+            subject=f"PeopleSync 09:00 IST Digest · {ist_now.strftime('%d %b %Y')}",
+            body_text=summary_text,
+        )
+        if email_res.get("delivered"):
             delivery_status = "Delivered"
-            channels_used.append("SMTP")
-        except Exception:
+            channels_used.append(str(email_res.get("channel", "SMTP")))
+        else:
             delivery_status = "Failed"
 
-    if settings.whatsapp_webhook_url:
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.post(
-                    settings.whatsapp_webhook_url,
-                    json={"event": "daily_executive_digest", "summary": summary_text},
-                )
-                if resp.status_code < 400:
-                    delivery_status = "Delivered"
-                    channels_used.append("WhatsApp")
-        except Exception:
-            if delivery_status != "Delivered":
-                delivery_status = "Failed"
+    if (settings.whatsapp_access_token and settings.whatsapp_phone_number_id) or settings.whatsapp_webhook_url:
+        wa_res = await send_whatsapp_message(
+            recipient_phone="founder",
+            message_text=summary_text,
+        )
+        if wa_res.get("delivered"):
+            delivery_status = "Delivered"
+            channels_used.append(str(wa_res.get("channel", "WhatsApp")))
+        elif delivery_status != "Delivered":
+            delivery_status = "Failed"
 
     if not channels_used:
         channels_used.append("DryRun")

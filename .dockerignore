@@ -1,0 +1,9 @@
+node_modules
+dist
+apps/mobile
+apps/api/tests/*.db
+apps/api/.pytest_cache
+.git
+__pycache__
+*.pyc
+.env

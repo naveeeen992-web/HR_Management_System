@@ -1,7 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ACCESS_META, RBAC_MODULES, ROLES } from '../data/rbac';
-import type { AccessLevel, RoleName, WikiPageItem } from '../types/nuvamos';
+import type {
+  AccessLevel,
+  AuditLogDetailItem,
+  AutomationRuleItem,
+  BackupSnapshotItem,
+  BrandAssetItem,
+  MomItem,
+  SopDetailItem,
+  WikiDiffResult,
+  WikiPageItem,
+  WikiRevisionItem,
+} from '../types/nuvamos';
 import { formatInr, hashString } from '../utils/format';
+import { Badge } from './Badge';
 
 interface CalcLine {
   label: string;
@@ -243,13 +255,16 @@ const CYCLE_ORDER: AccessLevel[] = ['F', 'W', 'R', 'S', 'N'];
 export function RbacMatrix({
   matrix,
   onCycleCell,
+  onOpenCustomRoleModal,
   onToast,
 }: {
-  matrix: Record<RoleName, AccessLevel[]>;
-  onCycleCell: (role: RoleName, moduleIdx: number, next: AccessLevel) => void;
+  matrix: Record<string, AccessLevel[]>;
+  onCycleCell: (role: string, moduleIdx: number, next: AccessLevel) => void;
+  onOpenCustomRoleModal?: () => void;
   onToast: (msg: string) => void;
 }) {
-  const displayRoles = ROLES.filter((r) => r !== 'Admin');
+  const customKeys = Object.keys(matrix).filter((r) => !(ROLES as string[]).includes(r));
+  const displayRoles = [...ROLES.filter((r) => r !== 'Admin'), ...customKeys];
 
   const exportJson = () => {
     const json = JSON.stringify(matrix, null, 2);
@@ -268,7 +283,14 @@ export function RbacMatrix({
             <tr>
               <th>Module</th>
               {displayRoles.map((role) => (
-                <th key={role}>{role}</th>
+                <th key={role}>
+                  {role}
+                  {customKeys.includes(role) && (
+                    <span className="bg wn" style={{ marginLeft: 4, fontSize: 10 }}>
+                      Custom
+                    </span>
+                  )}
+                </th>
               ))}
             </tr>
           </thead>
@@ -279,7 +301,7 @@ export function RbacMatrix({
                   {modIdx + 1}. {modName}
                 </td>
                 {displayRoles.map((role) => {
-                  const val = matrix[role][modIdx];
+                  const val = matrix[role]?.[modIdx] ?? 'N';
                   const meta = ACCESS_META[val];
                   return (
                     <td
@@ -303,7 +325,10 @@ export function RbacMatrix({
         <button
           type="button"
           className="sec"
-          onClick={() => onToast('Custom role builder · available in Admin Pro')}
+          onClick={() => {
+            if (onOpenCustomRoleModal) onOpenCustomRoleModal();
+            else onToast('Custom role builder ready');
+          }}
         >
           ＋ Custom role builder
         </button>
@@ -316,42 +341,181 @@ export function RbacMatrix({
 }
 
 export function RuleBuilder({
+  rules = [],
   onToast,
+  onCreateRule,
+  onUpdateRule,
+  onDeleteRule,
   onTestRule,
 }: {
+  rules?: AutomationRuleItem[];
   onToast: (msg: string) => void;
-  onTestRule?: () => void;
+  onCreateRule?: (payload: {
+    name: string;
+    trigger_event: string;
+    condition_expr: string;
+    action_expr: string;
+  }) => Promise<void> | void;
+  onUpdateRule?: (
+    ruleId: string,
+    payload: {
+      name?: string;
+      trigger_event?: string;
+      condition_expr?: string;
+      action_expr?: string;
+      is_active?: boolean;
+    },
+  ) => Promise<void> | void;
+  onDeleteRule?: (ruleId: string) => Promise<void> | void;
+  onTestRule?: (ruleId?: string) => void;
 }) {
+  const [selectedId, setSelectedId] = useState<string>(() => rules[0]?.id ?? 'new');
+  const [name, setName] = useState(rules[0]?.name ?? 'Overdue invoice auto-reminder');
+  const [trigger, setTrigger] = useState(rules[0]?.trigger_event ?? 'Invoice becomes overdue');
+  const [condition, setCondition] = useState(rules[0]?.condition_expr ?? 'Overdue > 7 days');
+  const [action, setAction] = useState(rules[0]?.action_expr ?? 'Email client + notify Founder');
+  const [active, setActive] = useState<boolean>(rules[0]?.is_active ?? true);
+
+  const loadRule = (ruleId: string) => {
+    setSelectedId(ruleId);
+    if (ruleId === 'new') {
+      setName('');
+      setTrigger('Invoice becomes overdue');
+      setCondition('Overdue > 7 days');
+      setAction('Email client + notify Founder');
+      setActive(true);
+      return;
+    }
+    const found = rules.find((r) => r.id === ruleId);
+    if (found) {
+      setName(found.name);
+      setTrigger(found.trigger_event);
+      setCondition(found.condition_expr);
+      setAction(found.action_expr);
+      setActive(found.is_active);
+    }
+  };
+
+  useEffect(() => {
+    if (selectedId !== 'new') {
+      const found = rules.find((r) => r.id === selectedId);
+      if (!found && rules[0]) {
+        loadRule(rules[0].id);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rules.length]);
+
+  const handleSave = async () => {
+    const cleanName = name.trim() || `${trigger} Rule`;
+    if (selectedId === 'new' || !rules.some((r) => r.id === selectedId)) {
+      if (onCreateRule) {
+        await onCreateRule({
+          name: cleanName,
+          trigger_event: trigger.trim(),
+          condition_expr: condition.trim(),
+          action_expr: action.trim(),
+        });
+      } else {
+        onToast(`Rule "${cleanName}" saved`);
+      }
+    } else if (onUpdateRule) {
+      await onUpdateRule(selectedId, {
+        name: cleanName,
+        trigger_event: trigger.trim(),
+        condition_expr: condition.trim(),
+        action_expr: action.trim(),
+        is_active: active,
+      });
+    } else {
+      onToast(`Rule "${cleanName}" updated`);
+    }
+  };
+
   return (
     <section className="c full">
-      <h3>Rule builder · Trigger → Condition → Action</h3>
+      <div className="th">
+        <h3>Rule builder · Trigger → Condition → Action</h3>
+        <div className="ch">
+          {rules.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              className={`chip${selectedId === r.id ? ' on' : ''}`}
+              onClick={() => loadRule(r.id)}
+            >
+              {r.name}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`chip${selectedId === 'new' ? ' on' : ''}`}
+            onClick={() => loadRule('new')}
+          >
+            ＋ New Rule
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10, marginBottom: 10 }}>
+        <label style={{ fontSize: 12, fontWeight: 600 }}>
+          Rule Name
+          <input value={name} placeholder="e.g., SLA Escalation Alert" onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, paddingTop: 18 }}>
+          <input
+            type="checkbox"
+            checked={active}
+            onChange={(e) => setActive(e.target.checked)}
+            style={{ width: 'auto', margin: 0 }}
+          />
+          Rule Active ({active ? 'Enabled' : 'Paused'})
+        </label>
+      </div>
+
       <div className="rl">
         <div>
-          <small>WHEN</small>Invoice becomes overdue
+          <small>WHEN</small>
+          <input value={trigger} onChange={(e) => setTrigger(e.target.value)} style={{ marginTop: 4 }} />
         </div>
         <i>→</i>
         <div>
-          <small>IF</small>Overdue &gt; 7 days
+          <small>IF</small>
+          <input value={condition} onChange={(e) => setCondition(e.target.value)} style={{ marginTop: 4 }} />
         </div>
         <i>→</i>
         <div>
-          <small>THEN</small>Email client + notify Founder
+          <small>THEN</small>
+          <input value={action} onChange={(e) => setAction(e.target.value)} style={{ marginTop: 4 }} />
         </div>
       </div>
       <div className="row">
-        <button type="button" className="pb" onClick={() => onToast('Rule saved · v1 active')}>
-          Save rule
+        <button type="button" className="pb" onClick={() => void handleSave()}>
+          {selectedId === 'new' ? 'Create & Save rule' : 'Save rule'}
         </button>
         <button
           type="button"
           className="sec"
           onClick={() => {
-            if (onTestRule) onTestRule();
+            if (onTestRule) onTestRule(selectedId !== 'new' ? selectedId : undefined);
             else onToast('Dry run executed');
           }}
         >
           Test run
         </button>
+        {selectedId !== 'new' && onDeleteRule && (
+          <button
+            type="button"
+            className="sec"
+            style={{ color: 'var(--bd)' }}
+            onClick={async () => {
+              await onDeleteRule(selectedId);
+              loadRule('new');
+            }}
+          >
+            Delete rule
+          </button>
+        )}
       </div>
     </section>
   );
@@ -429,42 +593,513 @@ export function QrVerifier({
   );
 }
 
-export function WikiView({ pages }: { pages: WikiPageItem[] }) {
+export function WikiView({
+  pages,
+  onSearchWiki,
+  onCreateWiki,
+  onUpdateWiki,
+  onFetchRevisions,
+  onFetchDiff,
+}: {
+  pages: WikiPageItem[];
+  onSearchWiki?: (q: string) => Promise<WikiPageItem[] | void> | void;
+  onCreateWiki?: (payload: {
+    slug: string;
+    section: string;
+    title: string;
+    body: string;
+    code_snippet: string;
+  }) => Promise<void> | void;
+  onUpdateWiki?: (
+    slug: string,
+    payload: { section?: string; title?: string; body?: string; code_snippet?: string; change_summary?: string },
+  ) => Promise<void> | void;
+  onFetchRevisions?: (slug: string) => Promise<WikiRevisionItem[]>;
+  onFetchDiff?: (slug: string, fromVer?: number, toVer?: number) => Promise<WikiDiffResult>;
+}) {
   const [activeId, setActiveId] = useState<string>('');
-  if (pages.length === 0) {
+  const [mode, setMode] = useState<'read' | 'edit' | 'diff' | 'new'>('read');
+  const [searchQ, setSearchQ] = useState('');
+  const [searchResults, setSearchResults] = useState<WikiPageItem[] | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editSection, setEditSection] = useState('');
+  const [editBody, setEditBody] = useState('');
+  const [editCode, setEditCode] = useState('');
+  const [editSummary, setEditSummary] = useState('Updated documentation');
+  const [newSlug, setNewSlug] = useState('');
+  const [revisions, setRevisions] = useState<WikiRevisionItem[]>([]);
+  const [diffData, setDiffData] = useState<WikiDiffResult | null>(null);
+
+  const displayPages = searchResults ?? pages;
+  const page = displayPages.find((p) => p.id === activeId) ?? displayPages[0] ?? pages[0];
+
+  useEffect(() => {
+    if (page && mode === 'edit') {
+      setEditTitle(page.title);
+      setEditSection(page.section);
+      setEditBody(page.body);
+      setEditCode(page.code);
+      setEditSummary('Updated documentation');
+    }
+  }, [page, mode]);
+
+  if (pages.length === 0 && mode !== 'new') {
     return (
       <section className="c full">
-        <h3>Company Wiki</h3>
+        <div className="th">
+          <h3>Company Wiki</h3>
+          {onCreateWiki && (
+            <button type="button" className="pb" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => setMode('new')}>
+              + New Page
+            </button>
+          )}
+        </div>
         <div style={{ color: 'var(--mu)', fontSize: 12.5 }}>No wiki pages found in database.</div>
       </section>
     );
   }
-  const page = pages.find((p) => p.id === activeId) ?? pages[0];
 
   return (
     <section className="c full">
-      <h3>
-        Company Wiki · {page.section} / {page.title}
-      </h3>
+      <div className="th" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <h3>
+          Company Wiki · {page ? `${page.section} / ${page.title}` : 'New Page'}
+        </h3>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            placeholder="Full-text search (GIN)…"
+            value={searchQ}
+            style={{ width: 170, fontSize: 12, padding: '4px 8px' }}
+            onChange={async (e) => {
+              const val = e.target.value;
+              setSearchQ(val);
+              if (!val.trim()) {
+                setSearchResults(null);
+                return;
+              }
+              if (onSearchWiki) {
+                const res = await onSearchWiki(val.trim());
+                if (Array.isArray(res)) setSearchResults(res);
+              }
+            }}
+          />
+          {(['read', 'edit', 'diff'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={`chip${mode === m ? ' on' : ''}`}
+              onClick={async () => {
+                setMode(m);
+                if (m === 'diff' && page) {
+                  if (onFetchRevisions) {
+                    const revs = await onFetchRevisions(page.id).catch(() => []);
+                    setRevisions(revs);
+                  }
+                  if (onFetchDiff) {
+                    const df = await onFetchDiff(page.id).catch(() => null);
+                    setDiffData(df);
+                  }
+                }
+              }}
+            >
+              {m === 'read' ? 'Read' : m === 'edit' ? 'Edit Markdown' : 'Version Diff'}
+            </button>
+          ))}
+          {onCreateWiki && (
+            <button
+              type="button"
+              className={`chip${mode === 'new' ? ' on' : ''}`}
+              onClick={() => {
+                setNewSlug('');
+                setEditTitle('');
+                setEditSection('Engineering');
+                setEditBody('');
+                setEditCode('');
+                setMode('new');
+              }}
+            >
+              + New Page
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className="wk">
         <ul>
           <li>▾ Documentation</li>
-          {pages.map((p) => (
+          {displayPages.map((p) => (
             <li
               key={p.id}
-              className={p.id === page.id ? 'on' : ''}
-              onClick={() => setActiveId(p.id)}
+              className={page && p.id === page.id && mode !== 'new' ? 'on' : ''}
+              onClick={() => {
+                setActiveId(p.id);
+                if (mode === 'new') setMode('read');
+              }}
             >
               &nbsp;&nbsp;{p.title}
             </li>
           ))}
         </ul>
+
         <div>
-          <h2 style={{ margin: '0 0 6px' }}>{page.title}</h2>
-          <small style={{ color: 'var(--mu)' }}>{page.meta}</small>
-          <p>{page.body}</p>
-          <pre>{page.code}</pre>
+          {mode === 'read' && page && (
+            <>
+              <h2 style={{ margin: '0 0 6px' }}>{page.title}</h2>
+              <small style={{ color: 'var(--mu)' }}>{page.meta}</small>
+              <p style={{ whiteSpace: 'pre-wrap' }}>{page.body}</p>
+              {page.code && <pre>{page.code}</pre>}
+            </>
+          )}
+
+          {mode === 'edit' && page && onUpdateWiki && (
+            <div className="fm">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <label>
+                  Page Title
+                  <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+                </label>
+                <label>
+                  Section
+                  <input value={editSection} onChange={(e) => setEditSection(e.target.value)} />
+                </label>
+              </div>
+              <label>
+                Markdown Body
+                <textarea rows={5} value={editBody} onChange={(e) => setEditBody(e.target.value)} />
+              </label>
+              <label>
+                Code Snippet
+                <textarea
+                  rows={3}
+                  style={{ fontFamily: 'monospace' }}
+                  value={editCode}
+                  onChange={(e) => setEditCode(e.target.value)}
+                />
+              </label>
+              <label>
+                Revision Summary
+                <input value={editSummary} onChange={(e) => setEditSummary(e.target.value)} />
+              </label>
+              <button
+                type="button"
+                className="pb"
+                style={{ marginTop: 8 }}
+                onClick={async () => {
+                  await onUpdateWiki(page.id, {
+                    title: editTitle,
+                    section: editSection,
+                    body: editBody,
+                    code_snippet: editCode,
+                    change_summary: editSummary,
+                  });
+                  setMode('read');
+                }}
+              >
+                Publish New Revision
+              </button>
+            </div>
+          )}
+
+          {mode === 'new' && onCreateWiki && (
+            <div className="fm">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                <label>
+                  Slug
+                  <input placeholder="security-sop" value={newSlug} onChange={(e) => setNewSlug(e.target.value)} />
+                </label>
+                <label>
+                  Title
+                  <input placeholder="Security Guidelines" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+                </label>
+                <label>
+                  Section
+                  <input value={editSection} onChange={(e) => setEditSection(e.target.value)} />
+                </label>
+              </div>
+              <label>
+                Markdown Body
+                <textarea rows={5} value={editBody} onChange={(e) => setEditBody(e.target.value)} />
+              </label>
+              <label>
+                Code Snippet
+                <textarea rows={3} style={{ fontFamily: 'monospace' }} value={editCode} onChange={(e) => setEditCode(e.target.value)} />
+              </label>
+              <button
+                type="button"
+                className="pb"
+                style={{ marginTop: 8 }}
+                onClick={async () => {
+                  if (!newSlug.trim() || !editTitle.trim()) return;
+                  await onCreateWiki({
+                    slug: newSlug.trim().toLowerCase().replace(/\s+/g, '-'),
+                    section: editSection.trim() || 'Engineering',
+                    title: editTitle.trim(),
+                    body: editBody.trim() || 'Documentation pending.',
+                    code_snippet: editCode,
+                  });
+                  setMode('read');
+                }}
+              >
+                Create Wiki Page (v1)
+              </button>
+            </div>
+          )}
+
+          {mode === 'diff' && page && (
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <b>Revision History ({revisions.length} snapshots)</b>
+                {diffData && (
+                  <small style={{ color: 'var(--mu)' }}>
+                    v{diffData.from_version} → v{diffData.to_version} · {diffData.edited_by} ({diffData.change_summary})
+                  </small>
+                )}
+              </div>
+              {diffData ? (
+                <div style={{ border: '1px solid var(--ln)', borderRadius: 8, overflow: 'hidden', fontFamily: 'monospace', fontSize: 12 }}>
+                  {diffData.lines.map((ln, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        padding: '2px 8px',
+                        background:
+                          ln.kind === 'add'
+                            ? 'rgba(23, 182, 160, 0.14)'
+                            : ln.kind === 'del'
+                              ? 'rgba(220, 68, 55, 0.14)'
+                              : 'transparent',
+                        color: ln.kind === 'meta' ? 'var(--mu)' : 'var(--tx)',
+                      }}
+                    >
+                      {ln.kind === 'add' ? '+ ' : ln.kind === 'del' ? '- ' : '  '}
+                      {ln.text}
+                    </div>
+                  ))}
+                  {diffData.lines.length === 0 && (
+                    <div style={{ padding: 10, color: 'var(--mu)' }}>No differences between selected revisions.</div>
+                  )}
+                </div>
+              ) : (
+                <div style={{ color: 'var(--mu)', fontSize: 12 }}>Only 1 revision exists for this page so far.</div>
+              )}
+            </div>
+          )}
         </div>
+      </div>
+    </section>
+  );
+}
+
+export function SopDirectory({
+  sops,
+  onConfirmRead,
+  onCreateSop,
+}: {
+  sops: SopDetailItem[];
+  onConfirmRead?: (sopId: string) => Promise<void> | void;
+  onCreateSop?: (payload: { title: string; department: string; department_steps: string; content_markdown: string }) => Promise<void> | void;
+}) {
+  const [newOpen, setNewOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [dept, setDept] = useState('Engineering');
+  const [stepsLabel, setStepsLabel] = useState('Engineering · 5 steps');
+  const [bodyMd, setBodyMd] = useState('');
+
+  const grouped = useMemo(() => {
+    const map = new Map<string, SopDetailItem[]>();
+    for (const s of sops) {
+      const d = s.department || 'General';
+      const arr = map.get(d) ?? [];
+      arr.push(s);
+      map.set(d, arr);
+    }
+    return Array.from(map.entries());
+  }, [sops]);
+
+  return (
+    <section className="c full">
+      <div className="th">
+        <h3>Standard Operating Procedures (Department Read-Confirmation Tracker)</h3>
+        {onCreateSop && (
+          <button type="button" className="sec" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => setNewOpen((v) => !v)}>
+            {newOpen ? 'Cancel' : '+ Add SOP'}
+          </button>
+        )}
+      </div>
+
+      {newOpen && onCreateSop && (
+        <div className="fm" style={{ marginBottom: 14, padding: 12, border: '1px solid var(--ln)', borderRadius: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+            <input placeholder="SOP Title" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <input placeholder="Department" value={dept} onChange={(e) => setDept(e.target.value)} />
+            <input placeholder="e.g. Engineering · 6 steps" value={stepsLabel} onChange={(e) => setStepsLabel(e.target.value)} />
+          </div>
+          <textarea rows={3} placeholder="Markdown steps..." style={{ marginTop: 8 }} value={bodyMd} onChange={(e) => setBodyMd(e.target.value)} />
+          <button
+            type="button"
+            className="pb"
+            style={{ marginTop: 8 }}
+            onClick={async () => {
+              if (!title.trim()) return;
+              await onCreateSop({
+                title: title.trim(),
+                department: dept.trim() || 'Engineering',
+                department_steps: stepsLabel.trim() || `${dept} · 5 steps`,
+                content_markdown: bodyMd.trim(),
+              });
+              setTitle('');
+              setBodyMd('');
+              setNewOpen(false);
+            }}
+          >
+            Publish SOP
+          </button>
+        </div>
+      )}
+
+      <div style={{ display: 'grid', gap: 14 }}>
+        {grouped.map(([department, items]) => (
+          <div key={department}>
+            <small style={{ color: 'var(--mu)', fontWeight: 700, textTransform: 'uppercase' }}>{department}</small>
+            <div style={{ display: 'grid', gap: 8, marginTop: 6 }}>
+              {items.map((sop) => (
+                <div key={sop.id} style={{ border: '1px solid var(--ln)', borderRadius: 8, padding: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                    <div>
+                      <b>{sop.title}</b>{' '}
+                      <small style={{ color: 'var(--mu)' }}>({sop.department_steps})</small>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Badge value={sop.read_stats} />
+                      {onConfirmRead && (
+                        <button
+                          type="button"
+                          className={sop.confirmed_by_me ? 'sec' : 'pb'}
+                          style={{ fontSize: 12, padding: '4px 10px' }}
+                          onClick={() => onConfirmRead(sop.id)}
+                        >
+                          {sop.confirmed_by_me ? '✓ Read Confirmed' : 'Confirm Read'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {sop.content_markdown && (
+                    <div style={{ marginTop: 6, fontSize: 12.5, color: 'var(--mu)', whiteSpace: 'pre-wrap' }}>
+                      {sop.content_markdown}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function MomWorkspace({
+  moms,
+  onCreateMom,
+  onToggleMom,
+  onConvertTask,
+}: {
+  moms: MomItem[];
+  onCreateMom?: (payload: {
+    meeting_title: string;
+    attendees: string;
+    agenda_notes: string;
+    actions: { action_text: string; owner_name: string; done: boolean }[];
+  }) => Promise<void> | void;
+  onToggleMom?: (actionId: string, done: boolean) => Promise<void> | void;
+  onConvertTask?: (actionId: string) => Promise<void> | void;
+}) {
+  const [newOpen, setNewOpen] = useState(false);
+  const [meetingTitle, setMeetingTitle] = useState('Weekly Engineering Sync');
+  const [attendees, setAttendees] = useState('Vikram, Karthik R, Divya S');
+  const [agenda, setAgenda] = useState('');
+  const [actionText, setActionText] = useState('');
+  const [owner, setOwner] = useState('Divya S');
+
+  return (
+    <section className="c full">
+      <div className="th">
+        <h3>Structured Meeting Minutes (MoM) → Sprint Task Converter</h3>
+        {onCreateMom && (
+          <button type="button" className="sec" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => setNewOpen((v) => !v)}>
+            {newOpen ? 'Cancel' : '+ New Meeting Minute'}
+          </button>
+        )}
+      </div>
+
+      {newOpen && onCreateMom && (
+        <div className="fm" style={{ marginBottom: 14, padding: 12, border: '1px solid var(--ln)', borderRadius: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <input placeholder="Meeting Title" value={meetingTitle} onChange={(e) => setMeetingTitle(e.target.value)} />
+            <input placeholder="Attendees" value={attendees} onChange={(e) => setAttendees(e.target.value)} />
+          </div>
+          <input placeholder="Agenda & discussion summary" style={{ marginTop: 8 }} value={agenda} onChange={(e) => setAgenda(e.target.value)} />
+          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8, marginTop: 8 }}>
+            <input placeholder="Action Item" value={actionText} onChange={(e) => setActionText(e.target.value)} />
+            <input placeholder="Owner" value={owner} onChange={(e) => setOwner(e.target.value)} />
+          </div>
+          <button
+            type="button"
+            className="pb"
+            style={{ marginTop: 8 }}
+            onClick={async () => {
+              if (!meetingTitle.trim() || !actionText.trim()) return;
+              await onCreateMom({
+                meeting_title: meetingTitle.trim(),
+                attendees: attendees.trim(),
+                agenda_notes: agenda.trim(),
+                actions: [{ action_text: actionText.trim(), owner_name: owner.trim() || 'Karthik R', done: false }],
+              });
+              setActionText('');
+              setAgenda('');
+              setNewOpen(false);
+            }}
+          >
+            Save MoM &amp; Action Item
+          </button>
+        </div>
+      )}
+
+      <div style={{ display: 'grid', gap: 8 }}>
+        {moms.map((m) => (
+          <div key={m.id} className="kv" style={{ alignItems: 'center', gap: 10 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, margin: 0, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={m.done}
+                onChange={(e) => onToggleMom?.(m.id, e.target.checked)}
+                style={{ width: 'auto', marginTop: 0 }}
+              />
+              <span>
+                <b>{m.action_text}</b>{' '}
+                <small style={{ color: 'var(--mu)' }}>
+                  ({m.meeting_title} · {m.owner_name})
+                </small>
+              </span>
+            </label>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              {m.converted_task_code ? (
+                <Badge value={m.converted_task_code} />
+              ) : (
+                onConvertTask && (
+                  <button
+                    type="button"
+                    className="sec"
+                    style={{ fontSize: 11, padding: '3px 8px' }}
+                    onClick={() => onConvertTask(m.id)}
+                  >
+                    → Sprint Task
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        ))}
       </div>
     </section>
   );
@@ -478,10 +1113,18 @@ const BRAND_SWATCHES = [
   { name: 'Amber', hex: '#E2A43B' },
 ];
 
-export function BrandKit({ onToast }: { onToast: (msg: string) => void }) {
+export function BrandKit({
+  brandAssets = [],
+  onDownloadAsset,
+  onToast,
+}: {
+  brandAssets?: BrandAssetItem[];
+  onDownloadAsset?: (asset: BrandAssetItem) => void;
+  onToast: (msg: string) => void;
+}) {
   return (
     <section className="c full">
-      <h3>Brand kit · click a swatch to copy hex</h3>
+      <h3>Brand kit · swatches &amp; downloadable assets</h3>
       <div className="sw">
         {BRAND_SWATCHES.map((swatch) => (
           <div
@@ -502,6 +1145,23 @@ export function BrandKit({ onToast }: { onToast: (msg: string) => void }) {
           </div>
         ))}
       </div>
+      {brandAssets.length > 0 && (
+        <div className="cds" style={{ marginTop: 16 }}>
+          {brandAssets.map((ba) => (
+            <div
+              key={ba.id}
+              className="cdi"
+              onClick={() => onDownloadAsset?.(ba)}
+            >
+              <i className="av">{ba.format_label.slice(0, 3)}</i>
+              <b>{ba.asset_name}</b>
+              <small>{ba.description}</small>
+              <small>{ba.hex_or_meta} · {ba.file_size_label}</small>
+              <Badge value={`⇩ ${ba.format_label}`} />
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -582,6 +1242,296 @@ export function TaskTimer({
           {running ? '❚❚ Stop & Log' : '▶ Start'}
         </button>
         <span className="bg">{billable ? 'Billable' : 'Internal'}</span>
+      </div>
+    </section>
+  );
+}
+
+export function WebhookTestConsole({
+  onTestWebhook,
+}: {
+  onTestWebhook?: (payload: {
+    provider: string;
+    event_name: string;
+    target_url?: string;
+    payload?: Record<string, unknown>;
+  }) => Promise<{ status: string; signature: string; latency_ms: number; mode: string } | void>;
+}) {
+  const [provider, setProvider] = useState('VisionGate API');
+  const [eventName, setEventName] = useState('attendance.checkin.test');
+  const [targetUrl, setTargetUrl] = useState('');
+  const [jsonBody, setJsonBody] = useState('{"employee_code": "EMP-01", "bssid": "aa:bb:cc:dd:ee:01"}');
+  const [lastResult, setLastResult] = useState<{ status: string; signature: string; latency_ms: number; mode: string } | null>(null);
+  const [sending, setSending] = useState(false);
+
+  return (
+    <section className="c full">
+      <div className="th">
+        <h3>Webhook Test Console · HMAC-SHA256 Signed Probe</h3>
+        {lastResult && <span className="bg ok">{lastResult.status} · {lastResult.latency_ms}ms</span>}
+      </div>
+      <div className="fm" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.5fr', gap: 10 }}>
+        <label>
+          Provider
+          <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+            <option value="VisionGate API">VisionGate API</option>
+            <option value="Razorpay / UPI">Razorpay / UPI</option>
+            <option value="GitHub">GitHub</option>
+            <option value="WhatsApp Cloud">WhatsApp Cloud</option>
+            <option value="Custom Webhook">Custom Webhook</option>
+          </select>
+        </label>
+        <label>
+          Event Name
+          <input value={eventName} onChange={(e) => setEventName(e.target.value)} />
+        </label>
+        <label>
+          Target URL (optional — blank runs signed loopback)
+          <input
+            value={targetUrl}
+            placeholder="https://hooks.example.com/nuvam"
+            onChange={(e) => setTargetUrl(e.target.value)}
+          />
+        </label>
+      </div>
+      <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginTop: 8 }}>
+        Test JSON Payload
+        <textarea rows={2} value={jsonBody} onChange={(e) => setJsonBody(e.target.value)} />
+      </label>
+      <div className="row" style={{ marginTop: 10, justifyContent: 'space-between', alignItems: 'center' }}>
+        <button
+          type="button"
+          className="pb"
+          disabled={sending}
+          onClick={async () => {
+            if (!onTestWebhook) return;
+            setSending(true);
+            try {
+              let parsed: Record<string, unknown> = {};
+              try {
+                parsed = JSON.parse(jsonBody || '{}');
+              } catch {
+                parsed = { raw: jsonBody };
+              }
+              const res = await onTestWebhook({
+                provider,
+                event_name: eventName.trim() || 'webhook.test',
+                target_url: targetUrl.trim() || undefined,
+                payload: parsed,
+              });
+              if (res) setLastResult(res);
+            } finally {
+              setSending(false);
+            }
+          }}
+        >
+          {sending ? 'Dispatching...' : 'Send Test Webhook'}
+        </button>
+        {lastResult && (
+          <code style={{ fontSize: 11, color: 'var(--mu)' }}>
+            {lastResult.mode} · {lastResult.signature.slice(0, 26)}...
+          </code>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function AuditStreamPanel({
+  auditDetails,
+  auditIds,
+  onFilterAuditLogs,
+  onSelectAuditEntry,
+}: {
+  auditDetails: Record<string, AuditLogDetailItem>;
+  auditIds: string[];
+  onFilterAuditLogs?: (params: { module?: string; q?: string }) => Promise<AuditLogDetailItem[] | void>;
+  onSelectAuditEntry: (entry: AuditLogDetailItem) => void;
+}) {
+  const [modFilter, setModFilter] = useState('All');
+  const [query, setQuery] = useState('');
+  const [remoteRows, setRemoteRows] = useState<AuditLogDetailItem[] | null>(null);
+
+  const items = useMemo(() => {
+    if (remoteRows) return remoteRows;
+    const base = auditIds.map((id) => auditDetails[id]).filter(Boolean);
+    return base.filter((a) => {
+      if (modFilter !== 'All' && !a.module.toLowerCase().includes(modFilter.toLowerCase())) return false;
+      if (query.trim()) {
+        const q = query.trim().toLowerCase();
+        return (
+          a.actor_name.toLowerCase().includes(q) ||
+          a.action.toLowerCase().includes(q) ||
+          a.entity_id.toLowerCase().includes(q) ||
+          a.module.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [remoteRows, auditIds, auditDetails, modFilter, query]);
+
+  return (
+    <section className="c full">
+      <div className="th">
+        <h3>Immutable JSON-diff Audit Stream · click any row for diff</h3>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <select
+            aria-label="Filter audit module"
+            value={modFilter}
+            onChange={(e) => {
+              const v = e.target.value;
+              setModFilter(v);
+              if (onFilterAuditLogs) {
+                void onFilterAuditLogs({ module: v, q: query }).then((r) => {
+                  if (Array.isArray(r)) setRemoteRows(r);
+                });
+              }
+            }}
+            style={{ width: 135, padding: '4px 8px', fontSize: 12 }}
+          >
+            {['All', 'Admin', 'Finance', 'Projects', 'HRMS', 'CRM', 'Compliance', 'IT & DevOps', 'Knowledge Base', 'Internships'].map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+          <input
+            value={query}
+            placeholder="Filter actor, action, entity..."
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (!e.target.value.trim()) setRemoteRows(null);
+            }}
+            style={{ width: 185, padding: '4px 8px', fontSize: 12 }}
+          />
+          {onFilterAuditLogs && (
+            <button
+              type="button"
+              className="sec"
+              style={{ padding: '4px 10px', fontSize: 12 }}
+              onClick={async () => {
+                const res = await onFilterAuditLogs({ module: modFilter, q: query });
+                if (Array.isArray(res)) setRemoteRows(res);
+              }}
+            >
+              Query DB
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="tw">
+        <table>
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Actor</th>
+              <th>IP</th>
+              <th>Module</th>
+              <th>Action</th>
+              <th>Entity</th>
+              <th>Diff</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((a) => (
+              <tr key={a.id} onClick={() => onSelectAuditEntry(a)}>
+                <td>{a.timestamp}</td>
+                <td>{a.actor_name}</td>
+                <td>{a.ip_address}</td>
+                <td>
+                  <Badge value={a.module} />
+                </td>
+                <td>{a.action}</td>
+                <td>{a.entity_id}</td>
+                <td>
+                  <span className={`bg ${a.old_values || a.new_values ? 'ok' : ''}`}>
+                    {a.old_values && a.new_values ? 'Old / New' : a.new_values ? '+ New' : 'View'}
+                  </span>
+                </td>
+              </tr>
+            ))}
+            {items.length === 0 && (
+              <tr>
+                <td colSpan={7} style={{ color: 'var(--mu)', textAlign: 'center' }}>
+                  No audit events match this filter.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+export function BackupHealthConsole({
+  snapshots,
+  onTriggerBackup,
+}: {
+  snapshots: BackupSnapshotItem[];
+  onTriggerBackup?: () => Promise<void> | void;
+}) {
+  const [running, setRunning] = useState(false);
+
+  return (
+    <section className="c full">
+      <div className="th">
+        <h3>Encrypted DB Snapshots &amp; Restore Checksum Verification</h3>
+        {onTriggerBackup && (
+          <button
+            type="button"
+            className="pb"
+            style={{ padding: '5px 12px', fontSize: 12 }}
+            disabled={running}
+            onClick={async () => {
+              setRunning(true);
+              try {
+                await onTriggerBackup();
+              } finally {
+                setRunning(false);
+              }
+            }}
+          >
+            {running ? 'Running Dump & Verify...' : '⟳ Run Backup + Verify Checksum'}
+          </button>
+        )}
+      </div>
+      <div className="tw">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Engine</th>
+              <th>Size</th>
+              <th>SHA-256 Checksum</th>
+              <th>Tables Verified</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {snapshots.map((b) => (
+              <tr key={b.id}>
+                <td>{b.created_at}</td>
+                <td>{b.engine}</td>
+                <td>{(b.size_bytes / 1024).toFixed(1)} KB</td>
+                <td>
+                  <code style={{ fontSize: 11 }}>{b.sha256_checksum.slice(0, 16)}…</code>
+                </td>
+                <td>{b.tables_verified} tables</td>
+                <td>
+                  <Badge value={b.restore_verified ? 'Verified' : b.status} />
+                </td>
+              </tr>
+            ))}
+            {snapshots.length === 0 && (
+              <tr>
+                <td colSpan={6} style={{ color: 'var(--mu)', textAlign: 'center' }}>
+                  No backup snapshots recorded yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </div>
     </section>
   );

@@ -18,7 +18,7 @@ def _utcnow() -> datetime:
 
 
 class Role(Base):
-    """System role definition (Founder, Admin, Operations, Finance, Tech Lead, Engineer, Intern, Auditor)."""
+    """System or custom role definition (8 defaults + custom Admin-defined roles)."""
 
     __tablename__ = "roles"
     __table_args__ = {"schema": "core_iam"}
@@ -26,6 +26,9 @@ class Role(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     name: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    description: Mapped[str] = mapped_column(String(200), default="")
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(120), default="System")
 
 
 class User(Base):
@@ -40,8 +43,10 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role_name: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    mfa_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    mfa_secret: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="Active", nullable=False)
+    must_reset_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    invited_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     last_active_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -71,7 +76,9 @@ class UserSession(Base):
         String(36), ForeignKey("core_iam.users.id", ondelete="CASCADE"), nullable=False
     )
     ip_address: Mapped[str] = mapped_column(String(64), default="127.0.0.1")
+    user_agent: Mapped[str] = mapped_column(String(200), default="PeopleSync Web")
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
@@ -135,5 +142,24 @@ class WebhookDelivery(Base):
     event_name: Mapped[str] = mapped_column(String(80), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     payload_summary: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class BackupSnapshot(Base):
+    """Verified database backup snapshot and restore integrity record."""
+
+    __tablename__ = "backup_snapshots"
+    __table_args__ = {"schema": "core_iam"}
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    engine: Mapped[str] = mapped_column(String(24), nullable=False)
+    artifact_path: Mapped[str] = mapped_column(String(260), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sha256_checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    restore_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    tables_verified: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rpo_target: Mapped[str] = mapped_column(String(32), default="< 24h")
+    status: Mapped[str] = mapped_column(String(32), default="Verified")
+    triggered_by: Mapped[str] = mapped_column(String(120), default="Celery Beat")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 

@@ -88,6 +88,7 @@ export function TopHeader({
   onTogglePopover,
   onToggleTheme,
   onSyncBackend,
+  onOpenTwoFactor,
   onLogout,
   onOpenForm,
   onNotificationClick,
@@ -103,6 +104,7 @@ export function TopHeader({
   onTogglePopover: (id: Exclude<PopoverId, null>) => void;
   onToggleTheme: () => void;
   onSyncBackend: () => void;
+  onOpenTwoFactor?: () => void;
   onLogout: () => void;
   onOpenForm: (formTitle: string) => void;
   onNotificationClick: (n: NotificationItem) => void;
@@ -112,7 +114,7 @@ export function TopHeader({
     moduleDef.id === 1
       ? role === 'Founder' || role === 'Admin'
         ? 'Command Center'
-        : `${ROLE_LABELS[role]} workspace`
+        : `${ROLE_LABELS[role] ?? role} workspace`
       : moduleDef.name;
   const unreadCount = notifications.filter((n) => !n.read).length;
   const initials = user.full_name
@@ -199,15 +201,20 @@ export function TopHeader({
             <b style={{ display: 'block' }}>{user.full_name}</b>
             <small style={{ color: 'var(--mu)', display: 'block' }}>{user.email}</small>
             <span className="bg ok" style={{ marginTop: 6 }}>
-              {ROLE_LABELS[role]}
+              {ROLE_LABELS[role] ?? role}
             </span>
           </div>
           <h4>Account · {apiConnected ? 'PostgreSQL Live' : 'Local'}</h4>
           <button type="button" onClick={onSyncBackend}>
             ⟳ Sync live database
           </button>
-          <button type="button">
-            🔐 TOTP 2FA · {user.mfa_enabled ? 'enforced' : 'available'}
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenTwoFactor) onOpenTwoFactor();
+            }}
+          >
+            🔐 TOTP 2FA · {user.mfa_enabled ? 'enforced' : 'setup'}
           </button>
           <button type="button" onClick={onToggleTheme}>
             ◐ Toggle dark mode

@@ -1,19 +1,26 @@
 """Module 2 Router: Finance, Double-Entry Ledger, GST/TDS Invoicing, Reconciliation, Payroll & Grants."""
 
+import base64
 import csv
+import hashlib
 import io
+import json
+import re
+from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
 from app.core.database import get_db
+from app.core.integrations import verify_razorpay_signature
 from app.core.rbac import ACCESS_RANK, get_role_access_level, require_module_access
+from app.core.ws import event_hub
 from app.domains.finance.models import (
     Account,
     BankStatementLine,
@@ -32,6 +39,7 @@ from app.domains.finance.schemas import (
     BankLineMatchIn,
     CreditNoteCreateIn,
     ExpenseCreateIn,
+    ExpenseReceiptUploadIn,
     GrantSpendIn,
     InvoiceCreateIn,
     InvoicePaymentIn,
@@ -53,7 +61,7 @@ from app.domains.finance.service import (
     render_payslip_html,
     trigger_overdue_ar_reminders,
 )
-from app.domains.iam_audit.models import User
+from app.domains.iam_audit.models import User, WebhookDelivery
 from app.domains.infra.models import CloudResource
 from app.domains.projects.models import Project, TimeLog
 
@@ -275,6 +283,44 @@ async def list_expenses(
     if ACCESS_RANK[level] < ACCESS_RANK["R"]:
         stmt = stmt.where(Expense.submitted_by == user.full_name)
     return (await db.scalars(stmt)).all()
+
+
+@router.post("/expenses/receipt", status_code=status.HTTP_201_CREATED)
+async def upload_expense_receipt(
+    body: ExpenseReceiptUploadIn,
+    request: Request,
+    user: Annotated[User, Depends(require_module_access(2, "S"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Receive captured mobile receipt photo (base64), verify integrity, and issue a vault receipt_key."""
+    try:
+        raw = base64.b64decode(body.content_base64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid base64 receipt payload") from exc
+    if len(raw) == 0:
+        raise HTTPException(status_code=400, detail="Empty receipt payload")
+
+    digest = hashlib.sha256(raw).hexdigest()
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "-", body.filename.strip()).strip("-") or "receipt.jpg"
+    receipt_key = f"vault/receipts/{uuid4().hex[:10]}-{safe_name}"
+    await record_audit(
+        db,
+        actor=user,
+        module="Finance",
+        action="Upload expense receipt",
+        entity_type="ExpenseReceipt",
+        entity_id=receipt_key,
+        new_values={"filename": safe_name, "size_bytes": len(raw), "sha256": digest[:16]},
+        request=request,
+    )
+    await db.commit()
+    return {
+        "receipt_key": receipt_key,
+        "filename": safe_name,
+        "size_bytes": len(raw),
+        "sha256": digest,
+        "content_type": body.content_type,
+    }
 
 
 @router.post("/expenses", status_code=status.HTTP_201_CREATED)
@@ -527,3 +573,72 @@ async def export_gst_pack(
         "tds_payable_challan_total": str(_q(tds_ap)),
         "tally_xml_preview": f'<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><VOUCHERS count="{len(invoices) + len(expenses)}" net_gst="{net_gst}"/></ENVELOPE>',
     }
+
+
+@router.post("/webhooks/razorpay", status_code=status.HTTP_200_OK)
+async def ingest_razorpay_webhook(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    x_razorpay_signature: Annotated[str | None, Header()] = None,
+):
+    """Verify Razorpay/UPI webhook HMAC-SHA256 signature and settle matching GST Invoice idempotently."""
+    raw_body = await request.body()
+    if not verify_razorpay_signature(raw_body, x_razorpay_signature):
+        raise HTTPException(status_code=401, detail="Invalid Razorpay webhook signature")
+
+    payload = json.loads(raw_body.decode("utf-8"))
+    event_name = str(payload.get("event") or "payment.captured")
+    pay_entity = payload.get("payload", {}).get("payment", {}).get("entity", {})
+    pay_id = str(pay_entity.get("id") or f"rzp_{uuid4().hex[:10]}")
+    notes = pay_entity.get("notes") or {}
+    invoice_ref = str(notes.get("invoice_number") or pay_entity.get("description") or "").strip()
+    amount_paise = pay_entity.get("amount") or 0
+    amount_inr = _q(Decimal(str(amount_paise)) / Decimal("100"))
+    method_label = "UPI" if str(pay_entity.get("method", "upi")).lower() == "upi" else "NEFT"
+    utr_ref = f"RZP-{pay_id}"
+
+    existing_pay = await db.scalar(select(Payment).where(Payment.utr_reference == utr_ref))
+    if existing_pay:
+        return {"status": "already_processed", "utr_reference": utr_ref, "event": event_name}
+
+    settled_info: dict[str, str] = {"status": "logged", "event": event_name, "utr_reference": utr_ref}
+    if invoice_ref and amount_inr > 0:
+        inv = await db.scalar(select(Invoice).where(Invoice.invoice_number == invoice_ref))
+        if inv:
+            actor = await db.scalar(select(User).where(User.role_name.in_(("Founder", "Admin", "Finance"))))
+            if actor:
+                res = await record_invoice_payment(
+                    db,
+                    invoice_id=inv.id,
+                    body=InvoicePaymentIn(
+                        amount=amount_inr,
+                        payment_mode=method_label,  # type: ignore[arg-type]
+                        utr_reference=utr_ref,
+                        payment_date=date.today().strftime("%b %d"),
+                    ),
+                    actor=actor,
+                    request=request,
+                )
+                settled_info.update(
+                    {
+                        "status": "settled",
+                        "invoice_number": inv.invoice_number,
+                        "invoice_status": res["invoice_status"],
+                        "remaining_balance": res["remaining_balance"],
+                    }
+                )
+                await event_hub.broadcast(
+                    "finance.payment_captured",
+                    {"invoice_number": inv.invoice_number, "utr": utr_ref, "amount": str(amount_inr)},
+                )
+
+    db.add(
+        WebhookDelivery(
+            provider="Razorpay / UPI",
+            event_name=event_name,
+            status="200 OK · Live",
+            payload_summary=f"{utr_ref} · {invoice_ref or 'unmatched'} · ₹{amount_inr}",
+        )
+    )
+    await db.commit()
+    return settled_info

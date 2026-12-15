@@ -1,0 +1,11 @@
+name: flutter_riverpod
+description: Local Riverpod-compatible reactive state management container for PeopleSync Mobile.
+version: 2.6.1
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter

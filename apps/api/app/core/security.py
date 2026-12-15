@@ -4,10 +4,12 @@ import base64
 import hashlib
 import hmac
 import os
+import secrets
 import struct
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 from app.core.config import get_settings
 
@@ -83,25 +85,29 @@ def create_token(
     return _jose_jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_access_token(user_id: str, role: str) -> str:
-    """Issue a short-lived JWT access token."""
+def create_access_token(user_id: str, role: str, session_id: str | None = None) -> str:
+    """Issue a short-lived JWT access token bound to optional UserSession ID."""
     settings = get_settings()
+    extra = {"sid": session_id} if session_id else None
     return create_token(
         subject=user_id,
         role=role,
         token_type="access",
         expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
+        extra=extra,
     )
 
 
-def create_refresh_token(user_id: str, role: str) -> str:
+def create_refresh_token(user_id: str, role: str, session_id: str | None = None) -> str:
     """Issue a longer-lived refresh token for HttpOnly cookie rotation."""
     settings = get_settings()
+    extra = {"sid": session_id} if session_id else None
     return create_token(
         subject=user_id,
         role=role,
         token_type="refresh",
         expires_delta=timedelta(days=settings.refresh_token_expire_days),
+        extra=extra,
     )
 
 
@@ -120,6 +126,28 @@ def generate_totp_secret() -> str:
     return base64.b32encode(os.urandom(20)).decode("ascii")
 
 
+def build_totp_uri(secret: str, email: str, issuer: str = "PeopleSync") -> str:
+    """Build standard otpauth:// provisioning URI for authenticator apps."""
+    return f"otpauth://totp/{quote(issuer)}:{quote(email)}?secret={secret}&issuer={quote(issuer)}"
+
+
+def generate_temporary_password(length: int = 12) -> str:
+    """Generate a high-entropy temporary password meeting complexity policy."""
+    uppers = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    lowers = "abcdefghijkmnopqrstuvwxyz"
+    digits = "23456789"
+    specials = "#@!$%"
+    pool = uppers + lowers + digits + specials
+    chars = [
+        secrets.choice(uppers),
+        secrets.choice(lowers),
+        secrets.choice(digits),
+        secrets.choice(specials),
+    ] + [secrets.choice(pool) for _ in range(max(4, length - 4))]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
 def verify_totp(secret: str, code: str) -> bool:
     """Validate a 6-digit RFC 6238 TOTP 2FA code."""
     if _pyotp is not None:
@@ -134,3 +162,63 @@ def verify_totp(secret: str, code: str) -> bool:
         if f"{truncated % 1000000:06d}" == code.strip():
             return True
     return False
+
+
+def _kyc_key() -> bytes:
+    settings = get_settings()
+    return hashlib.sha256(f"kyc:{settings.jwt_secret}".encode("utf-8")).digest()
+
+
+def encrypt_kyc_value(plaintext: str) -> str:
+    """Encrypt sensitive KYC fields (PAN/Aadhaar) at rest using HMAC-authenticated stream cipher."""
+    cleaned = (plaintext or "").strip()
+    if not cleaned:
+        return ""
+    key = _kyc_key()
+    nonce = os.urandom(12)
+    raw = cleaned.encode("utf-8")
+    pad = hashlib.sha256(key + nonce).digest()
+    while len(pad) < len(raw):
+        pad += hashlib.sha256(key + nonce + pad).digest()
+    ct = bytes(a ^ b for a, b in zip(raw, pad[: len(raw)]))
+    tag = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+    return f"enc$v1${base64.b64encode(nonce + tag + ct).decode('ascii')}"
+
+
+def decrypt_kyc_value(ciphertext: str) -> str:
+    """Decrypt and verify integrity tag of an encrypted KYC string."""
+    if not ciphertext or not ciphertext.startswith("enc$v1$"):
+        return ciphertext or ""
+    try:
+        blob = base64.b64decode(ciphertext[7:])
+        nonce, tag, ct = blob[:12], blob[12:28], blob[28:]
+        key = _kyc_key()
+        expected = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return ""
+        pad = hashlib.sha256(key + nonce).digest()
+        while len(pad) < len(ct):
+            pad += hashlib.sha256(key + nonce + pad).digest()
+        return bytes(a ^ b for a, b in zip(ct, pad[: len(ct)])).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def mask_pan(pan: str) -> str:
+    """Mask PAN retaining first 2 and last 2 characters (e.g., AB*****1F)."""
+    c = (pan or "").strip().upper()
+    if len(c) < 5:
+        return "****" if c else ""
+    return f"{c[:2]}{'*' * (len(c) - 4)}{c[-2:]}"
+
+
+def mask_aadhaar(aadhaar: str) -> str:
+    """Mask Aadhaar leaving only the trailing 4 digits visible (XXXX-XXXX-1234)."""
+    digits = "".join(ch for ch in (aadhaar or "") if ch.isdigit())
+    if len(digits) < 4:
+        return "XXXX-XXXX-XXXX" if digits else ""
+    return f"XXXX-XXXX-{digits[-4:]}"
+
+
+encrypt_secret = encrypt_kyc_value
+decrypt_secret = decrypt_kyc_value

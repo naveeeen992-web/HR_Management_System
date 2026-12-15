@@ -77,7 +77,10 @@ export const MODULES: ModuleDef[] = [
     tabs: [
       {
         title: 'Lead Pipeline',
-        blocks: [{ kind: 'kb', id: 'crm-pipeline', title: 'Deal funnel', columns: [] }],
+        blocks: [
+          { kind: 'al', id: 'crm-alerts', text: '' },
+          { kind: 'kb', id: 'crm-pipeline', title: 'Deal funnel', columns: [] },
+        ],
       },
       {
         title: 'Accounts & Contacts',
@@ -200,7 +203,7 @@ export const MODULES: ModuleDef[] = [
       {
         title: 'Mentorship & Reviews',
         blocks: [
-          { kind: 'bar', id: 'rubric-bar', title: 'Bi-weekly rubric (1–5)', labels: [], series: [], names: ['Latest', 'Previous'] },
+          { kind: 'rad', id: 'rubric-bar', title: 'Bi-weekly rubric · radar (1–5)', axes: [], series: [], max: 5 },
           { kind: 'pg', id: 'ppo-eligibility', title: 'PPO conversion eligibility', items: [] },
         ],
       },

@@ -12,7 +12,9 @@ import {
 import { EMPTY_WORKSPACE, hydrateFromBackend, type WorkspaceData } from './api/hydrate';
 import { BlockRenderer } from './components/BlockRenderer';
 import { LoginPage } from './components/LoginPage';
-import { CommandPalette, SlideOverDrawer, type CommandItem } from './components/Overlays';
+import { CommandPalette, PolicySignatureModal, SlideOverDrawer, type CommandItem } from './components/Overlays';
+import { PublicPortalView } from './components/PublicPortalView';
+import { PublicVerifyView } from './components/PublicVerifyView';
 import { MobileBottomNav, Sidebar, TopHeader, type PopoverId } from './components/Shell';
 import { MODULES, ROLE_DASHBOARDS } from './data/modules';
 import { getAccessLevel, INITIAL_ACCESS, ROLE_LABELS } from './data/rbac';
@@ -42,7 +44,7 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceData>(EMPTY_WORKSPACE);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [rbacMatrix, setRbacMatrix] = useState<Record<RoleName, AccessLevel[]>>(INITIAL_ACCESS);
+  const [rbacMatrix, setRbacMatrix] = useState<Record<string, AccessLevel[]>>(INITIAL_ACCESS);
   const [kanbanOverrides, setKanbanOverrides] = useState<Record<string, KanbanColumn[]>>({});
   const [tableOverrides, setTableOverrides] = useState<Record<string, string[][]>>({});
   const [checklistState, setChecklistState] = useState<Record<string, boolean[]>>({});
@@ -50,6 +52,20 @@ export default function App() {
   const [timerRunning, setTimerRunning] = useState(false);
   const [apiConnected, setApiConnected] = useState(false);
   const [dateRange, setDateRange] = useState<DateRangeFilter>('MTD');
+  const [policyModalOpen, setPolicyModalOpen] = useState(false);
+  const [policyDismissed, setPolicyDismissed] = useState(false);
+  const [verifyCode, setVerifyCode] = useState<string | null>(() => {
+    const match = window.location.pathname.match(/^\/verify\/([^/]+)/i);
+    if (match?.[1]) return decodeURIComponent(match[1]);
+    const param = new URLSearchParams(window.location.search).get('verify');
+    return param || null;
+  });
+  const [portalToken, setPortalToken] = useState<string | null>(() => {
+    const match = window.location.pathname.match(/^\/portal\/([^/]+)/i);
+    if (match?.[1]) return decodeURIComponent(match[1]);
+    const param = new URLSearchParams(window.location.search).get('portal');
+    return param || null;
+  });
 
   const mainRef = useRef<HTMLElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -67,9 +83,20 @@ export default function App() {
       setTableOverrides({});
       setKanbanOverrides({});
       setNotifications(ws.notifications);
-    },
-    [dateRange],
-  );
+      if (ws.rbacMatrix && Object.keys(ws.rbacMatrix).length > 0) {
+        setRbacMatrix((prev) => ({ ...prev, ...ws.rbacMatrix }));
+      }
+    if ((ws.policiesPending?.length ?? 0) === 0) {
+      setPolicyModalOpen(false);
+      setPolicyDismissed(false);
+    }
+  }, [dateRange]);
+
+  useEffect(() => {
+    if (apiConnected && (workspace.policiesPending?.length ?? 0) > 0 && !policyDismissed) {
+      setPolicyModalOpen(true);
+    }
+  }, [apiConnected, workspace.policiesPending, policyDismissed]);
 
   const applyAuthenticatedSession = useCallback(
     async (auth: LoginResponse) => {
@@ -247,6 +274,19 @@ export default function App() {
     const isCr = block.id === 'cr-log';
     const isBug = block.id === 'bug-triage';
     const isRelease = block.id === 'release-log';
+    const isIntern = block.id === 'intern-roster';
+    const isCert = block.id === 'cert-queue';
+    const isAppraisal = block.id === 'appraisal-review';
+    const isCrmAccount = block.id === 'crm-accounts';
+    const isQuote = block.id === 'quote-history';
+    const isObligation = block.id === 'statutory-filings' || block.id === 'statutory-countdown';
+    const isTranche = block.id === 'courier-tracking';
+    const isAsset = block.id === 'asset-inventory';
+    const isIncident = block.id === 'post-mortems';
+    const isSecret = block.id === 'secrets-meta';
+    const isAdr = block.id === 'adr-log';
+    const isUserDir = block.id === 'user-directory';
+    const isAuditRow = block.id === 'audit-stream' || block.id === 'auditor-trail';
     let itemId = isApproval ? workspace.approvalIds[rowIndex] : undefined;
     if (isInvoice) {
       const ledgerIdx = (workspace.tables['invoices-ledger'] ?? []).findIndex((r) => r[0] === row[0]);
@@ -261,13 +301,80 @@ export default function App() {
       itemId = workspace.bugIds[rowIndex];
     } else if (isRelease) {
       itemId = workspace.releaseIds[rowIndex];
+    } else if (isIntern) {
+      itemId = workspace.internIds[rowIndex];
+    } else if (isAppraisal) {
+      itemId = workspace.appraisalIds[rowIndex];
+    } else if (isCrmAccount) {
+      itemId = workspace.crmAccountIds?.[rowIndex];
+    } else if (isQuote) {
+      itemId = workspace.quotationIds?.[rowIndex];
+    } else if (isObligation) {
+      itemId = workspace.obligationIds?.[rowIndex];
+    } else if (isTranche) {
+      itemId = workspace.trancheIds?.[rowIndex];
+    } else if (isAsset) {
+      itemId = workspace.assetIds?.[rowIndex];
+    } else if (isIncident) {
+      itemId = workspace.incidentIds?.[rowIndex];
+    } else if (isSecret) {
+      itemId = workspace.secretIds?.[rowIndex];
+    } else if (isAdr) {
+      itemId = workspace.adrIds?.[rowIndex];
+    }
+    if (isUserDir) {
+      const targetUser = (workspace.adminUsers ?? []).find((u) => u.full_name === row[0]);
+      setDrawer({
+        open: true,
+        title: `${row[0]} · Identity & Session Control`,
+        type: 'detail',
+        kv: block.columns.map((col, idx) => ({ label: col, value: row[idx] ?? '—' })),
+        adminKind: 'user',
+        adminUser: targetUser,
+      });
+      return;
+    }
+    if (isAuditRow && workspace.auditIds?.[rowIndex]) {
+      const aId = workspace.auditIds[rowIndex];
+      const auditDet = workspace.auditDetails?.[aId];
+      if (auditDet) {
+        setDrawer({
+          open: true,
+          title: `${auditDet.action} · ${auditDet.entity_id}`,
+          type: 'row',
+          kv: block.columns.map((col, idx) => ({ label: col, value: row[idx] ?? '—' })),
+          rowMode: 'audit',
+          auditActor: auditDet.actor_name,
+          auditDetail: auditDet,
+        });
+        return;
+      }
     }
     const detail = isApproval && itemId ? workspace.approvalDetails?.[itemId] : undefined;
     const isDelivery = block.id === 'delivery-rag' || block.id === 'milestone-risk';
     const projectKind = isMilestone ? 'milestone' : isCr ? 'cr' : isBug ? 'bug' : isRelease ? 'release' : undefined;
+    const internDetail = isIntern && itemId ? workspace.internDetails?.[itemId] : undefined;
+    const client360 = isCrmAccount && itemId ? workspace.crmAccountDetails?.[itemId] : undefined;
+    const assetDetail = isAsset && itemId ? workspace.assetDetails?.[itemId] : undefined;
+    const incidentDetail = isIncident && itemId ? workspace.incidentDetails?.[itemId] : undefined;
+    const adrDetail = isAdr && itemId ? workspace.adrDetails?.[itemId] : undefined;
+    const obligationDetail =
+      isObligation
+        ? (itemId ? workspace.obligationDetails?.[itemId] : undefined) ??
+          Object.values(workspace.obligationDetails ?? {}).find((o) => o.form_name === row[0])
+        : undefined;
+    const trancheDetail =
+      isTranche
+        ? (itemId ? workspace.trancheDetails?.[itemId] : undefined) ??
+          Object.values(workspace.trancheDetails ?? {}).find((t) => t.tranche_label === row[0])
+        : undefined;
+    const appraisalDetail = isAppraisal
+      ? (itemId ? workspace.appraisalDetails?.[itemId] : undefined) ??
+        Object.values(workspace.appraisalDetails ?? {}).find((a) => a.employee_name === row[0])
+      : undefined;
     setDrawer({
       open: true,
-      title: row[0],
+      title: client360 ? `${client360.name} · Client 360°` : row[0],
       type: 'row',
       kv: block.columns.map((col, idx) => ({ label: col, value: row[idx] ?? '—' })),
       rowMode: block.mode,
@@ -282,11 +389,44 @@ export default function App() {
       escalationProject: block.id === 'milestone-risk' ? (row[1] ?? row[0]) : row[0],
       financeKind: isInvoice ? 'invoice' : isPayslip ? 'payslip' : undefined,
       projectKind,
+      internKind: isIntern ? 'intern' : isCert ? 'cert' : undefined,
+      internDetail,
+      certCode: isCert ? row[0] : undefined,
+      hrmsKind: isAppraisal ? 'appraisal' : undefined,
+      appraisalDetail,
+      crmKind: isCrmAccount ? 'client360' : isQuote ? 'quote' : undefined,
+      client360,
+      compKind: isObligation ? 'obligation' : isTranche ? 'tranche' : undefined,
+      obligationDetail,
+      trancheDetail,
+      infraKind: isAsset ? 'asset' : isIncident ? 'incident' : isSecret ? 'secret' : undefined,
+      assetDetail,
+      incidentDetail,
+      kbKind: isAdr ? 'adr' : undefined,
+      adrDetail,
     });
   };
 
   const handleKanbanCardClick = (card: KanbanCard, colName: string) => {
     setActivePopover(null);
+    if (workspace.scorecardsByApplicant && card.id && (currentModule.id === 4 || workspace.kanbans['ats-w26']?.some((c) => c.cards.some((x) => x.id === card.id)))) {
+      const applicantExists = workspace.kanbans['ats-w26']?.some((c) => c.cards.some((x) => x.id === card.id));
+      if (applicantExists) {
+        setDrawer({
+          open: true,
+          title: card.title,
+          type: 'detail',
+          kv: [
+            { label: 'Pipeline Stage', value: colName },
+            { label: 'Track / College', value: card.meta || '—' },
+          ],
+          entityId: card.id,
+          internKind: 'applicant',
+          scorecards: workspace.scorecardsByApplicant[card.id] ?? [],
+        });
+        return;
+      }
+    }
     const td = workspace.taskDetails?.[card.id];
     if (td) {
       setDrawer({
@@ -306,11 +446,70 @@ export default function App() {
       });
       return;
     }
+    const dealItem = workspace.dealDetails?.[card.id];
+    if (dealItem) {
+      setDrawer({
+        open: true,
+        title: `${dealItem.title} · Pipeline Deal`,
+        type: 'detail',
+        entityId: dealItem.id,
+        crmKind: 'deal',
+        dealDetail: dealItem,
+        kv: [
+          { label: 'Account', value: dealItem.account_name },
+          { label: 'Stage', value: colName },
+          { label: 'Estimated Value', value: formatInr(dealItem.value_inr) },
+          { label: 'Lead Source', value: dealItem.source },
+          { label: 'Weighted Pipeline', value: formatInr((dealItem.value_inr * dealItem.probability_pct) / 100) },
+        ],
+      });
+      return;
+    }
     handleCardDetail(card.title, card.meta, colName);
   };
 
   const handleCardDetail = (title: string, subtitle?: string, detail?: string) => {
     setActivePopover(null);
+    const emp360 = workspace.employeeDetails?.find((e) => e.full_name === title);
+    if (emp360) {
+      setDrawer({
+        open: true,
+        title: `${emp360.full_name} · Employee 360°`,
+        type: 'detail',
+        entityId: emp360.id,
+        hrmsKind: 'employee360',
+        employee360: emp360,
+        kv: [
+          { label: 'Role', value: emp360.title },
+          { label: 'Department', value: emp360.department },
+          { label: 'Reports To', value: emp360.reports_to || '—' },
+          { label: 'Location', value: emp360.location },
+          { label: 'Phone', value: emp360.phone || '—' },
+          { label: 'Emergency Contact', value: emp360.emergency_contact || '—' },
+          { label: 'PAN (Masked)', value: emp360.pan_masked || 'Not verified' },
+          { label: 'Aadhaar (Masked)', value: emp360.aadhaar_masked || 'Not verified' },
+          { label: 'Bank Account', value: `${emp360.bank_account_masked} (${emp360.ifsc_code || '—'})` },
+        ],
+      });
+      return;
+    }
+    const vaultFolder = Object.values(workspace.vaultDetails ?? {}).find((v) => v.folder_name === title);
+    if (vaultFolder) {
+      setDrawer({
+        open: true,
+        title: `${vaultFolder.folder_name} · Encrypted Legal Vault`,
+        type: 'detail',
+        entityId: vaultFolder.id,
+        compKind: 'vault',
+        vaultDetail: vaultFolder,
+        kv: [
+          { label: 'Folder Scope', value: vaultFolder.description },
+          { label: 'Encrypted Files', value: `${vaultFolder.file_count} objects` },
+          { label: 'Encryption', value: 'AES/HMAC Vault + OCI S3 Pre-signed' },
+        ],
+      });
+      return;
+    }
     const isGrantPack = title === 'Statement of Expenditure' || title === 'Utilization Certificate';
     const isGstPack = title === 'CA Export Pack';
     setDrawer({
@@ -484,6 +683,8 @@ export default function App() {
           quote_code: qCode,
           client_name: payload.clientName?.trim() || 'Client Proposal',
           subtotal_inr: payload.subtotal,
+          supply_type: payload.interState ? 'INTER' : 'INTRA',
+          items: payload.lines,
         });
         await syncFromApi();
         showToast(`Saved ${qCode} (${formatInr(payload.total)} incl. GST)`);
@@ -509,9 +710,9 @@ export default function App() {
     });
   };
 
-  const handleCycleRbac = async (targetRole: RoleName, moduleIdx: number, next: AccessLevel) => {
+  const handleCycleRbac = async (targetRole: string, moduleIdx: number, next: AccessLevel) => {
     setRbacMatrix((prev) => {
-      const updated = [...prev[targetRole]];
+      const updated = [...(prev[targetRole] ?? Array(10).fill('N'))];
       updated[moduleIdx] = next;
       return { ...prev, [targetRole]: updated };
     });
@@ -525,6 +726,30 @@ export default function App() {
     }
     showToast(`Updated ${targetRole} permission`);
   };
+
+  if (portalToken) {
+    return (
+      <PublicPortalView
+        token={portalToken}
+        onBackToApp={() => {
+          window.history.pushState({}, '', '/');
+          setPortalToken(null);
+        }}
+      />
+    );
+  }
+
+  if (verifyCode) {
+    return (
+      <PublicVerifyView
+        certCode={verifyCode}
+        onBackToPortal={() => {
+          window.history.pushState({}, '', '/');
+          setVerifyCode(null);
+        }}
+      />
+    );
+  }
 
   if (!authReady) {
     return (
@@ -552,7 +777,7 @@ export default function App() {
           : `${ROLE_LABELS[role]} workspace`
       : currentModule.name;
 
-  const showOverlay = Boolean(drawer?.open || paletteOpen);
+  const showOverlay = Boolean(drawer?.open || paletteOpen || policyModalOpen);
 
   return (
     <>
@@ -585,6 +810,19 @@ export default function App() {
               syncFromApi()
                 .then(() => showToast('Synced with PostgreSQL 16'))
                 .catch(() => {});
+            }}
+            onOpenTwoFactor={() => {
+              setActivePopover(null);
+              setDrawer({
+                open: true,
+                title: 'TOTP 2FA Security & Enrollment',
+                type: 'detail',
+                adminKind: 'twoFactor',
+                kv: [
+                  { label: 'User', value: currentUser.full_name },
+                  { label: '2FA Status', value: currentUser.mfa_enabled ? 'Enforced' : 'Not Enrolled' },
+                ],
+              });
             }}
             onLogout={handleLogout}
             onOpenForm={openForm}
@@ -743,20 +981,103 @@ export default function App() {
                     }
                     setTimerRunning((r) => !r);
                   }}
-                  onTestRule={() => {
-                    if (apiConnected && workspace.firstRuleId) {
+                  onTestRule={(ruleIdArg) => {
+                    const targetRuleId = ruleIdArg ?? workspace.firstRuleId;
+                    if (apiConnected && targetRuleId) {
                       apiMutations
-                        .testAutomationRule(workspace.firstRuleId)
-                        .then((r) =>
+                        .testAutomationRule(targetRuleId)
+                        .then((r) => {
+                          syncFromApi().catch(() => {});
                           showToast(
                             `Dry run "${r.rule}": ${r.match_count} matched (${r.matched_entities.join(', ')})`,
-                          ),
-                        )
+                          );
+                        })
                         .catch((err) => showToast(err instanceof Error ? err.message : 'Rule test failed'));
                     } else {
                       showToast('Dry run executed');
                     }
                   }}
+                  onCreateRule={async (payload) => {
+                    if (!apiConnected) return;
+                    await apiMutations.createAutomationRule(payload);
+                    await syncFromApi();
+                    showToast(`Created automation rule "${payload.name}"`);
+                  }}
+                  onUpdateRule={async (ruleId, payload) => {
+                    if (!apiConnected) return;
+                    await apiMutations.updateAutomationRule(ruleId, payload);
+                    await syncFromApi();
+                    showToast('Saved automation rule updates');
+                  }}
+                  onDeleteRule={async (ruleId) => {
+                    if (!apiConnected) return;
+                    await apiMutations.deleteAutomationRule(ruleId);
+                    await syncFromApi();
+                    showToast('Deleted automation rule');
+                  }}
+                  onOpenCustomRoleModal={() =>
+                    setDrawer({
+                      open: true,
+                      title: 'Custom Role Builder (RBAC)',
+                      type: 'detail',
+                      adminKind: 'customRole',
+                      kv: [{ label: 'Module', value: 'Admin & Audit (M10)' }],
+                    })
+                  }
+                  onOpenInviteUser={() =>
+                    setDrawer({
+                      open: true,
+                      title: 'Invite User & Provision Credentials',
+                      type: 'detail',
+                      adminKind: 'invite',
+                      kv: [{ label: 'Policy', value: 'Mandatory first-login password rotation' }],
+                    })
+                  }
+                  onOpenActiveSessions={async () => {
+                    const sessions = apiConnected ? await apiMutations.listSessions().catch(() => workspace.adminSessions ?? []) : workspace.adminSessions ?? [];
+                    setDrawer({
+                      open: true,
+                      title: 'Active Sessions & Kill-Switch',
+                      type: 'detail',
+                      adminKind: 'sessions',
+                      adminSessions: sessions,
+                      kv: [{ label: 'Active Sessions', value: String(sessions.filter((s) => !s.revoked).length) }],
+                    });
+                  }}
+                  onTestWebhook={async (payload) => {
+                    if (!apiConnected) return;
+                    const res = await apiMutations.testWebhook(payload);
+                    await syncFromApi();
+                    showToast(`Webhook ${res.provider}: ${res.status} (${res.latency_ms}ms)`);
+                    return res;
+                  }}
+                  onTriggerBackup={async () => {
+                    if (!apiConnected) return;
+                    const res = await apiMutations.triggerBackup();
+                    await syncFromApi();
+                    showToast(`Backup ${res.status} · ${res.tables_verified} tables (${res.sha256_checksum.slice(0, 10)})`);
+                  }}
+                  onFilterAuditLogs={async (params) => {
+                    if (!apiConnected) return;
+                    return await apiMutations.fetchAuditLogs(params);
+                  }}
+                  onSelectAuditEntry={(entry) =>
+                    setDrawer({
+                      open: true,
+                      title: `${entry.action} · ${entry.entity_id}`,
+                      type: 'row',
+                      rowMode: 'audit',
+                      auditActor: entry.actor_name,
+                      auditDetail: entry,
+                      kv: [
+                        { label: 'Timestamp', value: entry.timestamp },
+                        { label: 'Actor', value: entry.actor_name },
+                        { label: 'IP Address', value: entry.ip_address },
+                        { label: 'Module', value: entry.module },
+                        { label: 'Entity', value: `${entry.entity_type} · ${entry.entity_id}` },
+                      ],
+                    })
+                  }
                   onGenerateQrPdf={() => {
                     if (apiConnected && workspace.firstCert) {
                       apiMutations
@@ -770,6 +1091,154 @@ export default function App() {
                       showToast('PDF queued · Celery worker');
                     }
                   }}
+                  onUpdateOkrKR={(okrId, keyResults) => {
+                    if (!apiConnected) return;
+                    apiMutations
+                      .updateOkrProgress(okrId, { key_results: keyResults })
+                      .then(() => {
+                        syncFromApi().catch(() => {});
+                        showToast('OKR Key Results updated');
+                      })
+                      .catch((err) => showToast(err instanceof Error ? err.message : 'OKR update failed'));
+                  }}
+                  onOpenPolicyModal={() => setPolicyModalOpen(true)}
+                  onImportCrmCsv={() =>
+                    setDrawer({
+                      open: true,
+                      title: 'Bulk CSV Lead Import (LinkedIn / Apollo / Crunchbase)',
+                      type: 'detail',
+                      crmKind: 'csvImport',
+                      kv: [{ label: 'Supported Formats', value: 'LinkedIn Sales Nav, Apollo.io, Crunchbase CSV' }],
+                    })
+                  }
+                  onCreateInteractionFollowup={(interactionId) => {
+                    if (!apiConnected) return;
+                    apiMutations
+                      .createInteractionFollowup(interactionId)
+                      .then((res) => {
+                        syncFromApi().catch(() => {});
+                        showToast(
+                          res.already_exists
+                            ? `Follow-up already linked: ${res.task_code}`
+                            : `Created sprint follow-up task ${res.task_code}`,
+                        );
+                      })
+                      .catch((err) => showToast(err instanceof Error ? err.message : 'Follow-up creation failed'));
+                  }}
+                  onOpenNewGrant={() =>
+                    setDrawer({
+                      open: true,
+                      title: 'Register Government Grant Scheme',
+                      type: 'detail',
+                      compKind: 'newGrant',
+                      kv: [{ label: 'Module', value: 'Grants & Compliance (M7)' }],
+                    })
+                  }
+                  onOpenNewPartner={() =>
+                    setDrawer({
+                      open: true,
+                      title: 'Add Knowledge Partner & Bank KYC',
+                      type: 'detail',
+                      compKind: 'newPartner',
+                      kv: [{ label: 'KYC Gate', value: 'Cancelled cheque leaf + Indian IFSC required' }],
+                    })
+                  }
+                  onSyncCloudCosts={() => {
+                    if (!apiConnected) return;
+                    apiMutations
+                      .syncCloudCosts()
+                      .then((r) => {
+                        syncFromApi().catch(() => {});
+                        showToast(`Cloud ₹${r.total_cloud_inr} + SaaS ₹${r.total_saas_inr} synced to Project P&L`);
+                      })
+                      .catch((err) => showToast(err instanceof Error ? err.message : 'Cloud sync failed'));
+                  }}
+                  onOpenNewIncident={() =>
+                    setDrawer({
+                      open: true,
+                      title: 'Log Production Incident Post-Mortem',
+                      type: 'detail',
+                      infraKind: 'newIncident',
+                      kv: [{ label: 'Module', value: 'IT & DevOps Uptime (M8)' }],
+                    })
+                  }
+                  onSearchWiki={async (q) => {
+                    if (!apiConnected) return;
+                    const rows = await apiMutations.searchWiki(q);
+                    return rows.map((w) => ({
+                      id: w.slug,
+                      db_id: w.id,
+                      version_num: w.version_num,
+                      section: w.section,
+                      title: w.title,
+                      meta: w.meta_label,
+                      body: w.body,
+                      code: w.code_snippet,
+                    }));
+                  }}
+                  onCreateWiki={async (payload) => {
+                    if (!apiConnected) return;
+                    await apiMutations.createWikiPage(payload);
+                    await syncFromApi();
+                    showToast(`Created Wiki page "${payload.title}"`);
+                  }}
+                  onUpdateWiki={async (slug, payload) => {
+                    if (!apiConnected) return;
+                    await apiMutations.updateWikiPage(slug, payload);
+                    await syncFromApi();
+                    showToast(`Saved new revision on ${slug}`);
+                  }}
+                  onFetchWikiRevisions={(slug) => apiMutations.fetchWikiRevisions(slug)}
+                  onFetchWikiDiff={(slug, v1, v2) => apiMutations.fetchWikiDiff(slug, v1, v2)}
+                  onConfirmSop={async (sopId) => {
+                    if (!apiConnected) return;
+                    await apiMutations.confirmSopRead(sopId);
+                    await syncFromApi();
+                    showToast('SOP read confirmation recorded');
+                  }}
+                  onCreateSop={async (payload) => {
+                    if (!apiConnected) return;
+                    await apiMutations.createSop(payload);
+                    await syncFromApi();
+                    showToast(`Created SOP "${payload.title}"`);
+                  }}
+                  onCreateMom={async (payload) => {
+                    if (!apiConnected) return;
+                    await apiMutations.createMom(payload);
+                    await syncFromApi();
+                    showToast(`Saved MoM "${payload.meeting_title}"`);
+                  }}
+                  onToggleMom={async (actionId, done) => {
+                    if (!apiConnected) return;
+                    await apiMutations.updateMom(actionId, { done });
+                    await syncFromApi();
+                  }}
+                  onConvertMomTask={async (actionId) => {
+                    if (!apiConnected) return;
+                    const res = await apiMutations.convertMomToTask(actionId);
+                    await syncFromApi();
+                    showToast(`Converted MoM item → Sprint Task ${res.task_code}`);
+                  }}
+                  onDownloadBrandAsset={async (asset) => {
+                    if (!apiConnected) return;
+                    const blob = await apiMutations.downloadBrandAsset(asset.id);
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${asset.asset_name.toLowerCase().replace(/\s+/g, '-')}.${asset.format_label.toLowerCase()}`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    showToast(`Downloaded ${asset.asset_name}`);
+                  }}
+                  onOpenNewAdr={() =>
+                    setDrawer({
+                      open: true,
+                      title: 'Create Architecture Decision Record (ADR)',
+                      type: 'detail',
+                      kbKind: 'newAdr',
+                      kv: [{ label: 'Module', value: 'Knowledge Base (M9)' }],
+                    })
+                  }
                   onSaveCalculator={handleSaveCalculator}
                   onToast={showToast}
                 />
@@ -792,6 +1261,8 @@ export default function App() {
           className="ov"
           onClick={() => {
             setPaletteOpen(false);
+            setPolicyModalOpen(false);
+            setPolicyDismissed(true);
             setDrawer((prev) => (prev ? { ...prev, open: false } : null));
           }}
         />
@@ -953,12 +1424,478 @@ export default function App() {
             showToast(err instanceof Error ? err.message : 'Task comment failed');
           }
         }}
+        onSubmitScorecard={async (applicantId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.submitScorecard(applicantId, payload);
+            await syncFromApi();
+            showToast(`Scorecard saved (${payload.recommendation})`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Scorecard failed');
+          }
+        }}
+        onConvertApplicant={async (applicantId) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.convertApplicant(applicantId, {});
+            await syncFromApi();
+            showToast(`Converted (${res.user_email} · ${res.intern.status})`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Conversion failed');
+          }
+        }}
+        onSaveInternDocs={async (internId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.updateInternOnboarding(internId, payload);
+            await syncFromApi();
+            showToast('Onboarding GitHub & NOC saved');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Save failed');
+          }
+        }}
+        onEsignIntern={async (internId) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.esignInternDocs(internId);
+            await syncFromApi();
+            showToast('Offer Letter & NDA e-signed');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'E-sign failed');
+          }
+        }}
+        onActivateIntern={async (internId) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.activateIntern(internId);
+            await syncFromApi();
+            showToast('Intern activated · IT repo ticket created');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Activation blocked');
+          }
+        }}
+        onSubmitReview={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.submitMentorReview(payload);
+            await syncFromApi();
+            showToast(`Review saved · PPO ${res.ppo_score_pct}% (${res.eligibility})`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Review failed');
+          }
+        }}
+        onDownloadInternPdf={async (internId, kind) => {
+          if (!apiConnected) return;
+          try {
+            const blob = await apiMutations.downloadInternPdf(internId, kind);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${kind}-${internId.slice(0, 8)}.pdf`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast(`Downloaded ${kind}.pdf`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'PDF download failed');
+          }
+        }}
+        onOpenVerifyCert={(code) => {
+          setDrawer((prev) => (prev ? { ...prev, open: false } : null));
+          window.history.pushState({}, '', `/verify/${encodeURIComponent(code)}`);
+          setVerifyCode(code);
+        }}
+        onUpdateEmployeeKyc={async (empId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.updateEmployeeKyc(empId, payload);
+            await syncFromApi();
+            showToast('Employee KYC & bank details encrypted and saved');
+            setDrawer((prev) => (prev ? { ...prev, open: false } : null));
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'KYC update failed');
+          }
+        }}
+        onDownloadRelievingPdf={async (personName) => {
+          if (!apiConnected) return;
+          try {
+            const blob = await apiMutations.downloadRelievingLetterPdf(personName);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `relieving-${personName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast(`Downloaded Relieving Letter for ${personName}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Relieving letter blocked until assets are returned');
+          }
+        }}
+        onSubmitAppraisal={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.submitAppraisal(payload);
+            await syncFromApi();
+            showToast(`Appraisal review saved for ${payload.employee_name}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Appraisal save failed');
+          }
+        }}
+        onAddAccountContact={async (accountId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.addAccountContact(accountId, payload);
+            await syncFromApi();
+            showToast(`Added contact ${payload.full_name}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Add contact failed');
+          }
+        }}
+        onGeneratePortalLink={async (accountName) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.generatePortalMagicLink(accountName);
+            const fullUrl = `${window.location.origin}${res.portal_path}`;
+            await navigator.clipboard?.writeText(fullUrl).catch(() => {});
+            showToast(`Copied signed 14d magic link: ${res.portal_path}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Magic link generation failed');
+          }
+        }}
+        onOpenPortalToken={(portalPath) => {
+          const tok = portalPath.replace(/^\/portal\//, '');
+          setDrawer((prev) => (prev ? { ...prev, open: false } : null));
+          window.history.pushState({}, '', `/portal/${encodeURIComponent(tok)}`);
+          setPortalToken(tok);
+        }}
+        onUpdateDealProb={async (dealId, prob) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.updateDeal(dealId, { probability_pct: prob });
+            await syncFromApi();
+            showToast(`Deal probability updated to ${prob}%`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Update failed');
+          }
+        }}
+        onMarkDealWon={async (dealId) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.moveDealStage(dealId, 'Won');
+            await syncFromApi();
+            const inv = res?.provisioned?.invoice_number;
+            showToast(inv ? `Deal Won · Provisioned Project & Draft ${inv}` : 'Deal moved to Won');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Stage update failed');
+          }
+        }}
+        onDownloadQuotationPdf={async (quoteId) => {
+          if (!apiConnected) return;
+          try {
+            const blob = await apiMutations.downloadQuotationPdf(quoteId);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `quotation-${quoteId.slice(0, 8)}.pdf`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('Downloaded Commercial Quotation PDF');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Quotation PDF failed');
+          }
+        }}
+        onImportLeadsCsv={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.importLeadsCsv(payload);
+            await syncFromApi();
+            showToast(`Imported ${res.deals_imported} deals & ${res.contacts_imported} contacts (${res.source})`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'CSV import failed');
+          }
+        }}
+        onUpdateObligation={async (obligationId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.updateObligation(obligationId, payload);
+            await syncFromApi();
+            showToast(`Statutory filing updated (${payload.status})`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Update failed');
+          }
+        }}
+        onSaveTrancheArtifacts={async (trancheId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.updateTrancheArtifacts(trancheId, payload);
+            await syncFromApi();
+            showToast('Tranche UC / SoE / Audit Report artifacts saved');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Artifact update failed');
+          }
+        }}
+        onDispatchTranche={async (trancheId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.dispatchTranche(trancheId, payload);
+            await syncFromApi();
+            showToast(`Tranche dispatched (${payload.tracking_id})`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Dispatch blocked: missing artifacts');
+          }
+        }}
+        onUploadVaultFile={async (docId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.uploadVaultFile(docId, payload);
+            await syncFromApi();
+            showToast(`Encrypted & uploaded ${payload.filename} to Legal Vault`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Vault upload failed');
+          }
+        }}
+        onGenerateVaultShare={async (docId, fileId, recipient) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.generateVaultShareLink(docId, fileId, recipient);
+            const url = `${window.location.origin}${res.watermarked_download_path}`;
+            await navigator.clipboard?.writeText(url).catch(() => {});
+            window.open(res.watermarked_download_path, '_blank', 'noopener,noreferrer');
+            showToast(`Watermarked 15m share link copied (${res.folder})`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Share link failed');
+          }
+        }}
+        onCreateGrant={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.createGrant(payload);
+            await syncFromApi();
+            showToast(`Registered grant ${payload.name}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Grant creation failed');
+          }
+        }}
+        onCreatePartner={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.createKnowledgePartner(payload);
+            await syncFromApi();
+            showToast(`Added Knowledge Partner ${payload.partner_name} (KYC Verified)`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Partner creation failed');
+          }
+        }}
+        onAssignAsset={async (assetId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.assignHardwareAsset(assetId, payload);
+            await syncFromApi();
+            showToast(`Assigned custody to ${payload.holder_name}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Asset assignment failed');
+          }
+        }}
+        onReturnAsset={async (assetId) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.returnHardwareAsset(assetId);
+            await syncFromApi();
+            showToast('Asset returned to IT Custody');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Return failed');
+          }
+        }}
+        onDownloadAssetHandoverPdf={async (assetId) => {
+          if (!apiConnected) return;
+          try {
+            const blob = await apiMutations.downloadAssetHandoverPdf(assetId);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `asset-handover-${assetId.slice(0, 8)}.pdf`;
+            a.click();
+            URL.revokeObjectURL(url);
+            await syncFromApi();
+            showToast('Downloaded Asset Handover PDF');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Handover PDF failed');
+          }
+        }}
+        onCreateIncident={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.createIncident(payload);
+            await syncFromApi();
+            showToast(`Logged incident ${res.code}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Create incident failed');
+          }
+        }}
+        onUpdateIncident={async (incidentId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.updateIncident(incidentId, payload);
+            await syncFromApi();
+            showToast('Incident post-mortem updated');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Update incident failed');
+          }
+        }}
+        onRotateSecret={async (secretId) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.rotateSecret(secretId);
+            await syncFromApi();
+            showToast('Secret rotation timestamp recorded (0 days)');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Secret rotation failed');
+          }
+        }}
+        onCreateAdr={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.createAdr(payload);
+            await syncFromApi();
+            showToast(`Created ${payload.code}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Create ADR failed');
+          }
+        }}
+        onUpdateAdr={async (adrId, payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.updateAdr(adrId, payload);
+            await syncFromApi();
+            showToast('Updated ADR record');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Update ADR failed');
+          }
+        }}
+        onInviteUser={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.inviteUser(payload);
+            await syncFromApi();
+            showToast(`Invited ${res.email} (${res.role_name})`);
+            return res;
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Invite failed');
+          }
+        }}
+        onForceResetPassword={async (userId) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.forceResetPassword(userId);
+            await syncFromApi();
+            showToast(`Reset password & revoked ${res.sessions_revoked} session(s)`);
+            return res;
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Password reset failed');
+          }
+        }}
+        onUpdateUserStatus={async (userId, st) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.updateUserStatus(userId, st);
+            await syncFromApi();
+            showToast(`User status → ${res.status}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Status update failed');
+          }
+        }}
+        onRevokeSession={async (sessionId) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.revokeSession(sessionId);
+            const updated = await apiMutations.listSessions();
+            setDrawer((prev) => (prev ? { ...prev, adminSessions: updated } : null));
+            await syncFromApi();
+            showToast('Session revoked immediately');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Revoke failed');
+          }
+        }}
+        onKillUserSessions={async (userId) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.killUserSessions(userId);
+            await syncFromApi();
+            showToast(`Kill-switch revoked ${res.revoked_count} active session(s)`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Kill-switch failed');
+          }
+        }}
+        onCreateCustomRole={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            const res = await apiMutations.createCustomRole(payload);
+            setRbacMatrix((prev) => ({ ...prev, ...res.rbac_matrix }));
+            await syncFromApi();
+            showToast(`Created custom role "${res.name}"`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Role creation failed');
+          }
+        }}
+        onSetup2fa={async () => {
+          if (!apiConnected) return;
+          try {
+            return await apiMutations.setup2fa();
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : '2FA setup failed');
+          }
+        }}
+        onEnable2fa={async (code) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.enable2fa(code);
+            const me = await fetchMeApi();
+            setCurrentUser(me.user);
+            await syncFromApi();
+            showToast('TOTP 2FA enabled on your account');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : '2FA verification failed');
+          }
+        }}
+        onDisable2fa={async (password, code) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.disable2fa({ password, code });
+            const me = await fetchMeApi();
+            setCurrentUser(me.user);
+            await syncFromApi();
+            showToast('TOTP 2FA disabled');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : '2FA disable failed');
+          }
+        }}
       />
 
       <CommandPalette
         open={paletteOpen}
         commands={commands}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <PolicySignatureModal
+        open={policyModalOpen}
+        policyName={workspace.policiesPending?.[0] ?? 'NDA & IP Assignment'}
+        userName={currentUser?.full_name ?? ''}
+        onClose={() => {
+          setPolicyModalOpen(false);
+          setPolicyDismissed(true);
+        }}
+        onAcknowledge={async (payload) => {
+          if (!apiConnected) return;
+          try {
+            await apiMutations.acknowledgePolicy(payload);
+            setPolicyModalOpen(false);
+            setPolicyDismissed(false);
+            await syncFromApi();
+            showToast(`${payload.policy_name} e-signed · Full access unlocked`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Signature failed');
+          }
+        }}
       />
 
       {toastMsg && <div className="ts">{toastMsg}</div>}

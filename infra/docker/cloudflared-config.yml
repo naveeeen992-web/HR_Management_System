@@ -1,0 +1,13 @@
+# Cloudflare Zero-Trust Tunnel Ingress Configuration for PeopleSync
+# Route traffic only through Zero-Trust Access policies; never expose raw container ports publicly.
+
+ingress:
+  - hostname: app.peoplesync.in
+    service: http://web:80
+    originRequest:
+      noTLSVerify: true
+  - hostname: api.peoplesync.in
+    service: http://api:8000
+    originRequest:
+      noTLSVerify: true
+  - service: http_status:404

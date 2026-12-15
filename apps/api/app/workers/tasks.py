@@ -10,12 +10,21 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import build_engine, init_db
+from app.domains.crm.service import execute_crm_alerts_sweep
 from app.domains.dashboard.service import (
     execute_daily_executive_digest,
     execute_statutory_deadline_check,
 )
 from app.domains.finance.models import CreditNote, Invoice, InvoiceItem, Payment
 from app.domains.finance.service import render_invoice_html
+from app.domains.hrms.service import execute_monthly_attendance_lock
+from app.domains.iam_audit.service import run_real_backup_and_verify_restore
+from app.domains.infra.service import (
+    execute_cloud_cost_sync,
+    execute_uptime_health_checks,
+    trigger_offboarding_secret_checklist,
+)
+from app.domains.internships.service import execute_internship_alerts
 from app.workers.celery_app import celery_app
 
 
@@ -82,7 +91,47 @@ def send_daily_executive_digest() -> dict[str, Any]:
     return asyncio.run(_run_with_db(execute_daily_executive_digest))
 
 
+@celery_app.task(name="nuvamos.check_internship_alerts")
+def check_internship_alerts() -> dict[str, Any]:
+    """Scan active interns for >2 missed standups and 14-day pre-completion alerts."""
+    return asyncio.run(_run_with_db(execute_internship_alerts))
+
+
+@celery_app.task(name="nuvamos.lock_monthly_attendance")
+def lock_monthly_attendance(period_label: str = "Dec 2026") -> dict[str, Any]:
+    """Run 28th-of-month attendance lock and sync LOP days into finance.payslips."""
+    return asyncio.run(
+        _run_with_db(lambda db: execute_monthly_attendance_lock(db, period_label=period_label))
+    )
+
+
+@celery_app.task(name="nuvamos.check_crm_alerts")
+def check_crm_alerts() -> dict[str, Any]:
+    """Scan CRM pipeline for >5 day stale deals and <=30 day AMC/contract renewals."""
+    return asyncio.run(_run_with_db(execute_crm_alerts_sweep))
+
+
+@celery_app.task(name="nuvamos.sync_cloud_costs")
+def sync_cloud_costs() -> dict[str, Any]:
+    """Sync cloud billing spend into Finance Project P&L."""
+    return asyncio.run(_run_with_db(lambda db: execute_cloud_cost_sync(db)))
+
+
+@celery_app.task(name="nuvamos.run_uptime_health_checks")
+def ping_uptime_endpoints() -> dict[str, Any]:
+    """Run automated uptime health-check probes across monitored services."""
+    return asyncio.run(_run_with_db(execute_uptime_health_checks))
+
+
+@celery_app.task(name="nuvamos.sweep_infra_secrets_and_nodes")
+def sweep_infra_secrets_and_nodes() -> dict[str, Any]:
+    """Scan 90-day secret rotation policy and offline/critical GPU nodes."""
+    return asyncio.run(_run_with_db(lambda db: trigger_offboarding_secret_checklist(db)))
+
+
 @celery_app.task(name="nuvamos.run_encrypted_backup")
-def run_encrypted_backup() -> dict[str, str]:
-    """Run nightly 02:00 IST encrypted pg_dump to offsite OCI object storage."""
-    return {"status": "completed", "rpo_target": "< 24h", "timestamp": datetime.now(UTC).isoformat()}
+def run_encrypted_backup() -> dict[str, Any]:
+    """Run nightly 02:00 IST encrypted pg_dump/snapshot and verify restore SHA-256 checksum."""
+    return asyncio.run(
+        _run_with_db(lambda db: run_real_backup_and_verify_restore(db, triggered_by="Celery Beat"))
+    )

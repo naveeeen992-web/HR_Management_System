@@ -23,6 +23,30 @@ try:
                 "task": "nuvamos.check_statutory_deadlines",
                 "schedule": crontab(hour=8, minute=30),
             },
+            "internships-daily-sweep": {
+                "task": "nuvamos.check_internship_alerts",
+                "schedule": crontab(hour=9, minute=30),
+            },
+            "hrms-monthly-attendance-lock": {
+                "task": "nuvamos.lock_monthly_attendance",
+                "schedule": crontab(day_of_month="28", hour=23, minute=0),
+            },
+            "crm-daily-stale-deals-and-renewals": {
+                "task": "nuvamos.check_crm_alerts",
+                "schedule": crontab(hour=9, minute=15),
+            },
+            "infra-cloud-cost-sync": {
+                "task": "nuvamos.sync_cloud_costs",
+                "schedule": crontab(hour=6, minute=0),
+            },
+            "infra-uptime-pinger": {
+                "task": "nuvamos.run_uptime_health_checks",
+                "schedule": crontab(minute="*/15"),
+            },
+            "infra-secret-rotation-sweep": {
+                "task": "nuvamos.sweep_infra_secrets_and_nodes",
+                "schedule": crontab(hour=8, minute=45),
+            },
             "nightly-encrypted-backup": {
                 "task": "nuvamos.run_encrypted_backup",
                 "schedule": crontab(hour=2, minute=0),

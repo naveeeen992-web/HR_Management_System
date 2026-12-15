@@ -20,6 +20,9 @@ dependencies = [
   "celery>=5.4.0",
   "python-multipart>=0.0.20",
   "qrcode[pil]>=8.0",
+  "slowapi>=0.1.9",
+  "boto3>=1.35.0",
+  "oci>=2.138.0",
 ]
 
 [project.optional-dependencies]

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
 from app.core.database import get_db
-from app.core.rbac import require_module_access
+from app.core.rbac import require_module_access, serialize_and_redact, user_can_view_commercial
 from app.core.ws import event_hub
 from app.domains.finance.models import Invoice, InvoiceItem
 from app.domains.finance.service import compute_gst_breakdown
@@ -53,11 +53,14 @@ router = APIRouter(prefix="/projects", tags=["Module 3: Projects & R&D"])
 
 @router.get("")
 async def list_projects(
-    _: Annotated[User, Depends(require_module_access(3, "R"))],
+    user: Annotated[User, Depends(require_module_access(3, "R"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """List all client SOW and internal R&D projects."""
-    return (await db.scalars(select(Project))).all()
+    """List all client SOW and internal R&D projects with field-level commercial redaction."""
+    rows = (await db.scalars(select(Project))).all()
+    allow_comm = await user_can_view_commercial(db, user)
+    hide_cap = user.role_name in ("Engineer", "Intern")
+    return [serialize_and_redact(r, allow_commercial=allow_comm, hide_capacity=hide_cap) for r in rows]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -87,11 +90,13 @@ async def create_project(
 
 @router.get("/milestones")
 async def list_milestones(
-    _: Annotated[User, Depends(require_module_access(3, "R"))],
+    user: Annotated[User, Depends(require_module_access(3, "R"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """List project milestones."""
-    return (await db.scalars(select(Milestone))).all()
+    """List project milestones (commercial amounts redacted for technical roles)."""
+    rows = (await db.scalars(select(Milestone))).all()
+    allow_comm = await user_can_view_commercial(db, user)
+    return [serialize_and_redact(r, allow_commercial=allow_comm) for r in rows]
 
 
 @router.post("/milestones/{milestone_id}/signoff")
@@ -318,11 +323,13 @@ async def log_time(
 
 @router.get("/change-requests")
 async def list_change_requests(
-    _: Annotated[User, Depends(require_module_access(3, "R"))],
+    user: Annotated[User, Depends(require_module_access(3, "R"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """List project Change Requests."""
-    return (await db.scalars(select(ChangeRequest))).all()
+    """List project Change Requests (extra billing cost redacted for technical roles)."""
+    rows = (await db.scalars(select(ChangeRequest))).all()
+    allow_comm = await user_can_view_commercial(db, user)
+    return [serialize_and_redact(r, allow_commercial=allow_comm) for r in rows]
 
 
 @router.post("/change-requests", status_code=status.HTTP_201_CREATED)

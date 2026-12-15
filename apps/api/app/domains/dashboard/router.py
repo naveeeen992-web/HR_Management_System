@@ -1,6 +1,6 @@
 """Module 1 Router: Executive Command Center, Role-Scoped DB Workspace & Unified Approvals."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -10,7 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
 from app.core.database import get_db
-from app.core.rbac import ACCESS_RANK, get_current_user, get_role_access_level, require_module_access
+from app.core.rbac import (
+    ACCESS_RANK,
+    DEFAULT_RBAC_MATRIX,
+    REDACTED_SENTINEL,
+    get_current_user,
+    get_role_access_level,
+    require_module_access,
+    user_can_view_commercial,
+)
 from app.core.ws import event_hub
 from app.domains.compliance.models import (
     ComplianceObligation,
@@ -18,8 +26,10 @@ from app.domains.compliance.models import (
     GrantTranche,
     KnowledgePartner,
     LegalDocument,
+    VaultFile,
 )
-from app.domains.crm.models import Contract, CrmAccount, Deal, InteractionLog, Quotation
+from app.domains.crm.models import Contact, Contract, CrmAccount, Deal, InteractionLog, Quotation
+from app.domains.crm.service import create_portal_magic_token
 from app.domains.dashboard.schemas import (
     ApprovalCommentIn,
     ApprovalDecisionIn,
@@ -50,19 +60,36 @@ from app.domains.finance.models import (
     Payslip,
 )
 from app.domains.finance.service import compute_finance_workspace_blocks
-from app.domains.hrms.models import AttendanceLog, EmployeeProfile, LeaveRequest, OKR, PolicyAcknowledgment
+from app.domains.hrms.models import (
+    AppraisalReview,
+    AttendanceLog,
+    EmployeeProfile,
+    Holiday,
+    LeaveRequest,
+    LeaveType,
+    OKR,
+    PolicyAcknowledgment,
+    UserPolicyAcceptance,
+)
+from app.domains.hrms.service import compute_hrms_workspace_blocks
 from app.domains.iam_audit.models import (
     AuditLog,
     AutomationRule,
+    BackupSnapshot,
     NotificationItem,
+    Role,
+    RolePermission,
     User,
+    UserSession,
     WebhookDelivery,
 )
 from app.domains.infra.models import (
+    AssetAssignment,
     CloudResource,
     DomainSslLicense,
     HardwareAsset,
     Incident,
+    SaasLicense,
     SecretMetadata,
     ServerGpuNode,
 )
@@ -72,9 +99,11 @@ from app.domains.internships.models import (
     Cohort,
     Intern,
     InternStandup,
+    InterviewScorecard,
     MentorReview,
 )
-from app.domains.kb.models import AdrRecord, MeetingMinuteAction, SopItem, WikiPage
+from app.domains.internships.service import compute_internships_workspace_blocks
+from app.domains.kb.models import AdrRecord, BrandAsset, MeetingMinuteAction, SopItem, WikiPage
 from app.domains.projects.models import (
     BugReport,
     ChangeRequest,
@@ -138,6 +167,46 @@ async def get_role_workspace(
     bug_ids: list[str] = []
     task_details: dict[str, dict[str, Any]] = {}
     project_options: list[dict[str, str]] = []
+    intern_ids: list[str] = []
+    cert_ids: list[str] = []
+    scorecards_by_applicant: dict[str, list[dict[str, Any]]] = {}
+    intern_details: dict[str, dict[str, Any]] = {}
+    employee_details: list[dict[str, Any]] = []
+    okr_details: list[dict[str, Any]] = []
+    appraisal_ids: list[str] = []
+    appraisal_details: dict[str, dict[str, Any]] = {}
+    policies_pending: list[str] = []
+    crm_account_ids: list[str] = []
+    crm_account_details: dict[str, dict[str, Any]] = {}
+    quotation_ids: list[str] = []
+    deal_details: dict[str, dict[str, Any]] = {}
+    grant_ids: list[str] = []
+    tranche_ids: list[str] = []
+    tranche_details: dict[str, dict[str, Any]] = {}
+    partner_ids: list[str] = []
+    partner_details: dict[str, dict[str, Any]] = {}
+    obligation_ids: list[str] = []
+    obligation_details: dict[str, dict[str, Any]] = {}
+    vault_details: dict[str, dict[str, Any]] = {}
+    annual_statutory_events: list[dict[str, Any]] = []
+    asset_ids: list[str] = []
+    asset_details: dict[str, dict[str, Any]] = {}
+    secret_ids: list[str] = []
+    incident_ids: list[str] = []
+    incident_details: dict[str, dict[str, Any]] = {}
+    sop_details: list[dict[str, Any]] = []
+    adr_ids: list[str] = []
+    adr_details: dict[str, dict[str, Any]] = {}
+    mom_items: list[dict[str, Any]] = []
+    brand_assets: list[dict[str, Any]] = []
+    admin_users: list[dict[str, Any]] = []
+    admin_sessions: list[dict[str, Any]] = []
+    automation_rules: list[dict[str, Any]] = []
+    audit_ids: list[str] = []
+    audit_details: dict[str, dict[str, Any]] = {}
+    backup_snapshots: list[dict[str, Any]] = []
+    roles_list: list[dict[str, Any]] = []
+    rbac_matrix_out: dict[str, list[str]] = {}
     first_rule_id: str | None = None
     first_cert: dict[str, str] | None = None
     computed_fin: dict[str, Any] | None = None
@@ -323,13 +392,24 @@ async def get_role_workspace(
         task_details = proj_blocks["task_details"]
         project_options = proj_blocks["project_options"]
 
+        allow_comm = await user_can_view_commercial(db, user)
+        hide_cap = user.role_name in ("Engineer", "Intern")
         proj_rows = [
-            [p.name, "Client · SOW" if p.project_type == "CLIENT" else "Internal product", p.lead_name, f"{p.budget_burn_pct}%", p.health]
+            [
+                p.name,
+                "Client · SOW" if p.project_type == "CLIENT" else "Internal product",
+                p.lead_name,
+                REDACTED_SENTINEL if hide_cap else f"{p.budget_burn_pct}%",
+                p.health,
+            ]
             for p in projects
         ]
         tables["all-engagements"] = proj_rows
         tables["delivery-rag"] = proj_rows
-        tables["cr-log"] = [[c.code, c.description, _inr(c.extra_cost), c.status] for c in crs]
+        tables["cr-log"] = [
+            [c.code, c.description, _inr(c.extra_cost) if allow_comm else REDACTED_SENTINEL, c.status]
+            for c in crs
+        ]
         tables["release-log"] = [[r.version, r.environment, r.release_date, r.uat_status, r.status] for r in releases]
         tables["weekly-timesheet"] = proj_blocks["weekly_timesheet"]
         milestone_rows: list[list[str]] = []
@@ -408,6 +488,7 @@ async def get_role_workspace(
     if can_int_self or can_dash:
         cohorts = (await db.scalars(select(Cohort))).all()
         applicants = (await db.scalars(select(Applicant))).all()
+        scorecards_all = (await db.scalars(select(InterviewScorecard))).all()
         stmt_int = select(Intern)
         if not can_int_read:
             stmt_int = stmt_int.where(Intern.full_name == user.full_name)
@@ -415,6 +496,20 @@ async def get_role_workspace(
         standups = (await db.scalars(select(InternStandup))).all()
         reviews = (await db.scalars(select(MentorReview))).all()
         certs = (await db.scalars(select(Certificate))).all()
+        int_tasks_all = (await db.scalars(select(Task))).all()
+
+        int_blocks = compute_internships_workspace_blocks(
+            interns=interns,
+            standups=standups,
+            reviews=reviews,
+            tasks=int_tasks_all,
+            scorecards=scorecards_all,
+            user_full_name=user.full_name,
+        )
+        intern_ids = [i.id for i in interns]
+        cert_ids = [c.id for c in certs]
+        scorecards_by_applicant = int_blocks["scorecards_by_applicant"]
+        intern_details = int_blocks["intern_details"]
 
         if can_int_read:
             ats_stages = ["Applied", "Screened", "Tech Task", "Interview", "Offered", "Joined"]
@@ -438,11 +533,7 @@ async def get_role_workspace(
             [c.cert_verification_code, c.intern_name, c.cert_type, c.status]
             for c in certs
         ]
-        tables["doc-vault"] = [
-            ["College NOC", "Aarav Menon", "Verified"],
-            ["ID proof", "Harini S", "Pending"],
-            ["NDA", "Vikram S", "Signed"],
-        ]
+        tables["doc-vault"] = int_blocks["doc_vault"]
         progress["intern-batches"] = [
             {"label": c.name, "percent": c.progress_pct, "badge": c.status}
             for c in cohorts
@@ -456,26 +547,21 @@ async def get_role_workspace(
             for r in reviews
         ]
         feeds["intern-standups"] = [
-            {"actor": s.intern_name, "message": s.summary, "time": "Today"}
+            {
+                "actor": s.intern_name,
+                "message": s.summary,
+                "time": s.submitted_at.strftime("%d %b %H:%M") if s.submitted_at else "Today",
+            }
             for s in standups
         ]
-        kanbans["intern-tasks"] = [
-            {"name": "To Do", "cards": [{"id": "NOS-155", "title": "NOS-155 Cert QR style"}]},
-            {"name": "In Progress", "cards": [{"id": "NOS-146", "title": "NOS-146 Task sync", "meta": "Aarav"}]},
-            {"name": "Done", "cards": [{"id": "NOS-131", "title": "NOS-131 Standup form", "meta": "Harini"}]},
-        ]
-        kanbans["intern-portal-tasks"] = kanbans["intern-tasks"]
-        kpis["intern-desk"] = [
-            {"label": "Stipend (Dec)", "value": _inr(interns[0].monthly_stipend) if interns else "₹8,000", "delta": "+0"},
-            {"label": "Standup streak", "value": "12 days", "delta": "+3"},
-            {"label": "Tasks done", "value": "7", "delta": "+2"},
-            {"label": "Mentor score", "value": "4.1 / 5", "delta": "+0.3"},
-        ]
-        charts["rubric-bar"] = {
-            "labels": ["Code quality", "Punctuality", "Problem solving", "Ownership"],
-            "series": [[reviews[0].code_quality, reviews[0].punctuality, reviews[0].problem_solving, reviews[0].ownership], [3, 4, 3, 3]] if reviews else [[4, 5, 4, 3]],
+        kanbans["intern-tasks"] = int_blocks["intern_tasks_kanban"]
+        kanbans["intern-portal-tasks"] = int_blocks["intern_tasks_kanban"]
+        kpis["intern-desk"] = int_blocks["intern_desk"]
+        charts["rubric-bar"] = int_blocks["rubric_radar"]
+        checklists["intern-onboarding"] = {
+            "items": ["Offer letter e-signed", "NDA signed", "College NOC uploaded", "GitHub handle added", "Activated & IT repo ticket"],
+            "done": int_blocks["onboarding_done"],
         }
-        checklists["intern-onboarding"] = {"items": ["Offer letter e-signed", "NDA signed", "College NOC uploaded", "GitHub handle added", "IT / repo access ticket"], "done": 3}
         checklists["intern-standup"] = {"items": ["Done today", "Plan for tomorrow", "Blockers"], "done": 1}
         queued_c = next((c for c in certs if c.status == "Queued"), certs[0] if certs else None)
         if queued_c:
@@ -493,11 +579,39 @@ async def get_role_workspace(
         if not can_hrms_read:
             stmt_att = stmt_att.where(AttendanceLog.employee_name == user.full_name)
         attendance = (await db.scalars(stmt_att)).all()
+        leaves_hrms = (await db.scalars(select(LeaveRequest))).all()
+        leave_types_hrms = (await db.scalars(select(LeaveType))).all()
+        holidays_hrms = (await db.scalars(select(Holiday))).all()
         okrs = (await db.scalars(select(OKR))).all()
+        appraisals = (await db.scalars(select(AppraisalReview))).all()
         policies = (await db.scalars(select(PolicyAcknowledgment))).all()
+        accepted_user_policies = [
+            a.policy_name
+            for a in (
+                await db.scalars(select(UserPolicyAcceptance).where(UserPolicyAcceptance.user_id == user.id))
+            ).all()
+        ]
+
+        hrms_blocks = compute_hrms_workspace_blocks(
+            employees=employees,
+            attendance=attendance,
+            leaves=leaves_hrms,
+            leave_types=leave_types_hrms,
+            holidays=holidays_hrms,
+            okrs=okrs,
+            appraisals=appraisals,
+            policies=policies,
+            accepted_policies=accepted_user_policies,
+            user_full_name=user.full_name,
+        )
+        employee_details = hrms_blocks["employee_details"]
+        okr_details = hrms_blocks["okr_details"]
+        appraisal_ids = hrms_blocks["appraisal_ids"]
+        appraisal_details = hrms_blocks["appraisal_details"]
+        policies_pending = hrms_blocks["policies_pending"]
 
         cards["org-chart"] = [
-            {"title": e.full_name, "subtitle": e.title, "detail": f"Reports to {e.reports_to}", "badge": e.status}
+            {"title": e.full_name, "subtitle": e.title, "detail": f"Reports to {e.reports_to} · {e.department}", "badge": e.status}
             for e in employees
         ]
         feeds["hrms-checkins"] = [
@@ -505,26 +619,14 @@ async def get_role_workspace(
             for a in attendance
         ]
         progress["q4-okrs"] = [{"label": o.objective, "percent": o.progress_pct, "badge": o.status} for o in okrs]
-        progress["policy-acks"] = [{"label": p.policy_name, "percent": p.ack_pct, "badge": p.status} for p in policies]
-        tables["appraisal-review"] = [
-            ["Divya S", "4.2", "4.0", "8%", "Review"],
-            ["Vignesh R", "3.8", "4.1", "10%", "Pending"],
-        ]
-        kpis["hrms-leaves"] = [
-            {"label": "Casual", "value": "8 / 12", "delta": "-1"},
-            {"label": "Sick", "value": "6 / 8", "delta": "0"},
-            {"label": "Earned", "value": "14", "delta": "+1"},
-            {"label": "Comp-off", "value": "2", "delta": "+1"},
-        ]
-        calendars["leave-overlap"] = [
-            {"day": 12, "label": "Divya CL", "tone": "wn"},
-            {"day": 13, "label": "Divya CL", "tone": "wn"},
-            {"day": 25, "label": "Christmas", "tone": "ok"},
-            {"day": 26, "label": "Vignesh EL", "tone": "wn"},
-            {"day": 30, "label": "Meena CL", "tone": "wn"},
-        ]
-        charts["att-heatmap"] = [e.full_name for e in employees[1:6]]
-        checklists["newhire-checklist"] = {"items": ["Sign NDA & IP", "Complete KYC", "Laptop handover", "Repo access"], "done": 2}
+        progress["policy-acks"] = hrms_blocks["policies_summary"]
+        tables["appraisal-review"] = hrms_blocks["appraisal_rows"]
+        kpis["hrms-leaves"] = hrms_blocks["hrms_leaves_kpis"]
+        calendars["leave-overlap"] = hrms_blocks["leave_overlap_cal"]
+        charts["att-heatmap"] = hrms_blocks["att_heatmap"]
+        me_emp = next((e for e in employees if e.full_name == user.full_name), employees[0] if employees else None)
+        nh_done = (1 if not policies_pending else 0) + (1 if (me_emp and bool(me_emp.pan_masked)) else 0) + 1
+        checklists["newhire-checklist"] = {"items": ["Sign NDA & IP", "Complete KYC", "Laptop handover", "Repo access"], "done": nh_done}
         checklists["exit-clearance"] = {"items": ["Knowledge transfer", "Code handover", "Laptop returned", "Tokens revoked", "F&F settlement"], "done": 3}
         held = await db.scalar(select(HardwareAsset).where(HardwareAsset.holder_name == "Rohit P", HardwareAsset.status == "Active"))
         if held:
@@ -533,17 +635,54 @@ async def get_role_workspace(
     # Module 6: CRM & Sales
     if can_crm_read:
         accts = (await db.scalars(select(CrmAccount))).all()
+        contacts_all = (await db.scalars(select(Contact))).all()
         deals = (await db.scalars(select(Deal))).all()
         quotes = (await db.scalars(select(Quotation))).all()
         contracts = (await db.scalars(select(Contract))).all()
         interactions = (await db.scalars(select(InteractionLog))).all()
+        crm_projects = (await db.scalars(select(Project))).all()
+        crm_milestones = (await db.scalars(select(Milestone))).all()
+        crm_invoices = (await db.scalars(select(Invoice))).all()
+
+        now_utc = datetime.now(UTC)
+        cutoff_stale = now_utc - timedelta(days=5)
+        cutoff_renewal = date.today() + timedelta(days=30)
+
+        stale_count = 0
+        for d in deals:
+            if d.stage not in ("Won", "Lost", "Won / Lost") and d.last_activity_at:
+                la = d.last_activity_at.replace(tzinfo=UTC) if d.last_activity_at.tzinfo is None else d.last_activity_at
+                if la < cutoff_stale:
+                    stale_count += 1
+        expiring_count = sum(
+            1
+            for c in contracts
+            if c.status == "Expiring" or (c.expires_on is not None and c.expires_on <= cutoff_renewal)
+        )
+        if stale_count or expiring_count:
+            alerts["crm-alerts"] = (
+                f"{stale_count} stale pipeline deal(s) (>5 days idle) · "
+                f"{expiring_count} AMC/contract renewal(s) due within 30 days."
+            )
 
         crm_stages = ["New Lead", "Contacted", "Discovery", "Proposal Sent", "Negotiation", "Won / Lost"]
         kanbans["crm-pipeline"] = [
             {
                 "name": stg,
                 "cards": [
-                    {"id": d.id, "title": d.title, "meta": d.meta_label, "badge": d.badge}
+                    {
+                        "id": d.id,
+                        "title": d.title,
+                        "meta": d.meta_label or f"₹{float(d.value_inr)/100000:.1f}L · {d.probability_pct}%",
+                        "badge": d.badge
+                        or (
+                            "Stale >5d"
+                            if d.stage not in ("Won", "Lost", "Won / Lost")
+                            and d.last_activity_at
+                            and (d.last_activity_at.replace(tzinfo=UTC) if d.last_activity_at.tzinfo is None else d.last_activity_at) < cutoff_stale
+                            else f"{d.probability_pct}%"
+                        ),
+                    }
                     for d in deals
                     if (d.stage in ("Won", "Lost", "Won / Lost") if stg == "Won / Lost" else d.stage == stg)
                 ],
@@ -554,6 +693,67 @@ async def get_role_workspace(
             [a.name, a.gstin, str(a.active_projects), a.total_billed, str(a.open_tickets)]
             for a in accts
         ]
+        crm_account_ids = [a.id for a in accts]
+        for a in accts:
+            first_tok = a.name.split()[0].lower()
+            token, exp = create_portal_magic_token(a.name, expires_days=14)
+            crm_account_details[a.id] = {
+                "id": a.id,
+                "name": a.name,
+                "gstin": a.gstin,
+                "active_projects": len([p for p in crm_projects if p.client_name == a.name or first_tok in (p.client_name or "").lower()]) or a.active_projects,
+                "total_billed": a.total_billed,
+                "open_tickets": a.open_tickets,
+                "portal_path": f"/portal/{token}",
+                "portal_expires_at": exp.isoformat(),
+                "contacts": [
+                    {
+                        "id": ct.id,
+                        "full_name": ct.full_name,
+                        "designation": ct.designation,
+                        "email": ct.email,
+                        "phone": ct.phone,
+                        "linkedin_url": ct.linkedin_url,
+                        "is_primary": ct.is_primary,
+                    }
+                    for ct in contacts_all
+                    if ct.account_name == a.name
+                ],
+                "deals": [
+                    {
+                        "id": dl.id,
+                        "title": dl.title,
+                        "stage": dl.stage,
+                        "value_inr": float(dl.value_inr),
+                        "probability_pct": dl.probability_pct,
+                    }
+                    for dl in deals
+                    if dl.account_name == a.name or first_tok in (dl.account_name or "").lower()
+                ],
+                "quotations": [
+                    {"id": qt.id, "quote_code": qt.quote_code, "value_excl_gst": float(qt.value_excl_gst), "status": qt.status}
+                    for qt in quotes
+                    if qt.client_name == a.name or first_tok in (qt.client_name or "").lower()
+                ],
+                "contracts": [
+                    {"id": co.id, "document_name": co.document_name, "contract_type": co.contract_type, "expires_label": co.expires_label, "status": co.status}
+                    for co in contracts
+                    if first_tok in (co.counterparty or "").lower()
+                ],
+            }
+        deal_details = {
+            d.id: {
+                "id": d.id,
+                "title": d.title,
+                "account_name": d.account_name,
+                "value_inr": float(d.value_inr),
+                "probability_pct": d.probability_pct,
+                "stage": d.stage,
+                "source": d.source,
+            }
+            for d in deals
+        }
+        quotation_ids = [q.id for q in quotes]
         tables["quote-history"] = [
             [q.quote_code, q.client_name, _lakhs(q.value_excl_gst), q.created_label, q.status]
             for q in quotes
@@ -563,17 +763,45 @@ async def get_role_workspace(
             for c in contracts
         ]
         feeds["crm-interactions"] = [
-            {"actor": i.actor_name, "message": i.summary, "time": i.date_label}
+            {
+                "id": i.id,
+                "actor": i.actor_name,
+                "account_name": i.account_name,
+                "message": f"[{i.account_name}] {i.summary}",
+                "time": i.date_label,
+                "follow_up_task_id": i.follow_up_task_id,
+            }
             for i in interactions
         ]
-        progress["portal-stepper"] = [
-            {"label": "Design sign-off", "percent": 100, "badge": "Done"},
-            {"label": "API & integrations", "percent": 70, "badge": "In Progress"},
-            {"label": "UAT", "percent": 0, "badge": "Upcoming"},
-        ]
-        cards["portal-downloads"] = [
-            {"title": "Invoice INV-2026-0138", "subtitle": "PDF · Paid", "detail": "₹4,25,000", "badge": "Paid"}
-        ]
+        progress["portal-stepper"] = (
+            [
+                {
+                    "label": m.title,
+                    "percent": 100 if m.status == "Signed Off" else 70 if m.status == "In Progress" else 20,
+                    "badge": m.status,
+                }
+                for m in crm_milestones[:5]
+            ]
+            or [
+                {"label": "Design sign-off", "percent": 100, "badge": "Done"},
+                {"label": "API & integrations", "percent": 70, "badge": "In Progress"},
+                {"label": "UAT", "percent": 0, "badge": "Upcoming"},
+            ]
+        )
+        cards["portal-downloads"] = (
+            [
+                {
+                    "title": f"Invoice {inv.invoice_number}",
+                    "subtitle": f"PDF · {inv.status}",
+                    "detail": _inr(inv.total_amount),
+                    "badge": inv.status,
+                }
+                for inv in crm_invoices[:4]
+            ]
+            or [
+                {"title": "Invoice INV-2026-0138", "subtitle": "PDF · Paid", "detail": "₹4,25,000", "badge": "Paid"}
+            ]
+        )
         checklists["deal-won-wizard"] = {"items": ["Create project workspace", "Link milestones to Finance", "Issue kickoff invoice", "Assign tech lead"], "done": 0}
         checklists["uat-signoff"] = {"items": ["Review build 3.2 on staging", "Confirm acceptance criteria", "Sign off (timestamped to Projects + Finance)"], "done": 1}
 
@@ -584,13 +812,82 @@ async def get_role_workspace(
         partners = (await db.scalars(select(KnowledgePartner))).all()
         obligations = (await db.scalars(select(ComplianceObligation))).all()
         vault = (await db.scalars(select(LegalDocument))).all()
+        vault_files = (await db.scalars(select(VaultFile))).all()
+        vault_audits = (
+            await db.scalars(
+                select(AuditLog)
+                .where(AuditLog.module.in_(("Legal", "Compliance")))
+                .order_by(desc(AuditLog.timestamp))
+                .limit(12)
+            )
+        ).all()
+
+        grant_ids = [g.id for g in grants]
+        tranche_ids = [t.id for t in tranches]
+        partner_ids = [p.id for p in partners]
+        obligation_ids = [o.id for o in obligations]
+
+        for t in tranches:
+            tranche_details[t.id] = {
+                "id": t.id,
+                "grant_name": t.grant_name,
+                "tranche_label": t.tranche_label,
+                "progress_pct": t.progress_pct,
+                "tracking_id": t.tracking_id,
+                "dispatched_label": t.dispatched_label,
+                "uc_uploaded": t.uc_uploaded,
+                "soe_uploaded": t.soe_uploaded,
+                "audit_report_uploaded": t.audit_report_uploaded,
+                "status": t.status,
+            }
+        for p in partners:
+            partner_details[p.id] = {
+                "id": p.id,
+                "partner_name": p.partner_name,
+                "partner_type": p.partner_type,
+                "contact_person": p.contact_person,
+                "validity": p.validity,
+                "bank_account_masked": p.bank_account_masked,
+                "ifsc_code": p.ifsc_code,
+                "cancelled_cheque_verified": p.cancelled_cheque_verified,
+                "status": p.status,
+            }
+        for o in obligations:
+            obligation_details[o.id] = {
+                "id": o.id,
+                "form_name": o.form_name,
+                "period": o.period,
+                "category": o.category,
+                "owner": o.owner,
+                "due_label": o.due_label,
+                "srn_arn": o.srn_arn,
+                "status": o.status,
+            }
+        for v in vault:
+            v_files = [f for f in vault_files if f.folder_id == v.id]
+            vault_details[v.id] = {
+                "id": v.id,
+                "folder_name": v.folder_name,
+                "description": v.description,
+                "file_count": max(v.file_count, len(v_files)),
+                "files": [
+                    {
+                        "id": f.id,
+                        "filename": f.filename,
+                        "byte_size": f.byte_size,
+                        "uploaded_by": f.uploaded_by,
+                        "sha256_hash": f.sha256_hash,
+                    }
+                    for f in v_files
+                ],
+            }
 
         cards["active-grants"] = [
             {"title": g.name, "subtitle": f"Sanctioned {_lakhs(g.sanctioned_amount)}", "detail": g.status_detail, "badge": g.status}
             for g in grants
         ]
         cards["legal-vault"] = [
-            {"title": v.folder_name, "subtitle": v.description, "detail": f"{v.file_count} files"}
+            {"title": v.folder_name, "subtitle": v.description, "detail": f"{max(v.file_count, len([f for f in vault_files if f.folder_id == v.id]))} files"}
             for v in vault
         ]
         progress["grant-tranches"] = [
@@ -598,13 +895,18 @@ async def get_role_workspace(
             for t in tranches
         ]
         tables["mou-partners"] = [
-            [p.partner_name, p.partner_type, p.contact_person, p.validity, p.status]
+            [
+                p.partner_name,
+                p.partner_type,
+                p.contact_person,
+                f"{p.validity} ({p.ifsc_code or 'KYC Pending'})",
+                p.status,
+            ]
             for p in partners
         ]
         tables["courier-tracking"] = [
-            [t.tranche_label, t.tracking_id, "Dec 03", t.status]
+            [t.tranche_label, t.tracking_id, t.dispatched_label, t.status]
             for t in tranches
-            if t.tracking_id != "—"
         ]
         statutory_radar = classify_statutory_window(obligations)
         tables["statutory-countdown"] = [
@@ -621,23 +923,54 @@ async def get_role_workspace(
             [o.form_name, o.period, o.srn_arn, o.status]
             for o in obligations
         ]
-        tables["vault-access-log"] = [
-            ["09:12", "Founder", "Downloaded", "GST Certificate"],
-            ["Yesterday", "CA Ravi", "Viewed", "COI"],
-        ]
+        tables["vault-access-log"] = (
+            [
+                [a.timestamp.strftime("%d %b %H:%M"), a.actor_name, a.action, a.entity_id]
+                for a in vault_audits
+            ]
+            or [
+                ["09:12", "Founder", "Downloaded", "GST Certificate"],
+                ["Yesterday", "CA Ravi", "Viewed", "COI"],
+            ]
+        )
+        total_sanctioned = sum((g.sanctioned_amount for g in grants), Decimal("0"))
+        total_received = sum((g.received_amount for g in grants), Decimal("0"))
+        pending_bal = max(Decimal("0"), total_sanctioned - total_received)
         kpis["comp-grants"] = [
-            {"label": "Pending balance", "value": "₹20.0L", "delta": "0%"},
+            {"label": "Pending balance", "value": _lakhs(pending_bal), "delta": f"{len(grants)} grants"},
             {"label": "Company contribution", "value": "₹5.0L", "delta": "+0%"},
-            {"label": "Next tranche", "value": "Jan 15", "delta": "+0"},
+            {"label": "Next tranche", "value": "Jan 15", "delta": f"{sum(1 for t in tranches if t.status != 'Done')} open"},
         ]
-        calendars["statutory-cal"] = [
-            {"day": 10, "label": "TDS deposit", "tone": "wn"},
-            {"day": 11, "label": "GSTR-1", "tone": "wn"},
-            {"day": 20, "label": "GSTR-3B", "tone": "bd"},
-            {"day": 24, "label": "DIR-3 KYC", "tone": "ac"},
-            {"day": 30, "label": "Advance tax", "tone": "wn"},
+        dec_events: list[dict[str, Any]] = []
+        for o in obligations:
+            tone = "ok" if o.status in ("Filed", "Paid") else ("bd" if o.due_day <= 15 else "wn")
+            annual_statutory_events.append(
+                {
+                    "month": o.month_num,
+                    "day": o.due_day,
+                    "label": o.form_name,
+                    "category": o.category,
+                    "tone": tone,
+                    "status": o.status,
+                }
+            )
+            if o.month_num == 12:
+                dec_events.append({"day": o.due_day, "label": o.form_name, "tone": tone})
+        calendars["statutory-cal"] = dec_events or [
+            {"day": 11, "label": "GSTR-1", "tone": "ok"},
+            {"day": 15, "label": "Advance Tax Q3", "tone": "bd"},
+            {"day": 20, "label": "GSTR-3B", "tone": "wn"},
         ]
-        checklists["tranche-2-cl"] = {"items": ["Stamp paper", "Advance receipt", "Physical post", "Email copy", "Utilization Certificate"], "done": 3}
+        t_items = []
+        done_tranches = 0
+        for t in tranches:
+            t_items.append(f"{t.tranche_label} ({'UC+SoE Ready' if t.uc_uploaded and t.soe_uploaded and t.audit_report_uploaded else 'Docs Pending'})")
+            if t.status == "Done":
+                done_tranches += 1
+        checklists["tranche-2-cl"] = {
+            "items": t_items or ["Stamp paper", "Advance receipt", "Physical post", "Email copy", "Utilization Certificate"],
+            "done": done_tranches,
+        }
 
     # Module 8: IT & DevOps
     if can_infra_self:
@@ -645,6 +978,28 @@ async def get_role_workspace(
         if not can_infra_read:
             stmt_hw = stmt_hw.where(HardwareAsset.holder_name == user.full_name)
         hardware = (await db.scalars(stmt_hw)).all()
+        assignments_all = (await db.scalars(select(AssetAssignment))).all()
+        asset_ids = [h.id for h in hardware]
+        for h in hardware:
+            asset_details[h.id] = {
+                "id": h.id,
+                "asset_name": h.asset_name,
+                "serial_number": h.serial_number,
+                "holder_name": h.holder_name,
+                "warranty_until": h.warranty_until,
+                "status": h.status,
+                "assignments": [
+                    {
+                        "id": aa.id,
+                        "holder_name": aa.holder_name,
+                        "condition_notes": aa.condition_notes,
+                        "handover_pdf_issued": aa.handover_pdf_issued,
+                        "status": aa.status,
+                    }
+                    for aa in assignments_all
+                    if aa.asset_id == h.id
+                ],
+            }
         tables["asset-inventory"] = [
             [h.asset_name, h.serial_number, h.holder_name, h.warranty_until, h.status]
             for h in hardware
@@ -654,17 +1009,33 @@ async def get_role_workspace(
         nodes = (await db.scalars(select(ServerGpuNode))).all()
         clouds = (await db.scalars(select(CloudResource))).all()
         domains = (await db.scalars(select(DomainSslLicense))).all()
+        saas_list = (await db.scalars(select(SaasLicense))).all()
         secrets = (await db.scalars(select(SecretMetadata))).all()
         incidents = (await db.scalars(select(Incident))).all()
 
+        secret_ids = [s.id for s in secrets]
+        incident_ids = [i.id for i in incidents]
+        for i in incidents:
+            incident_details[i.id] = {
+                "id": i.id,
+                "code": i.code,
+                "service_name": i.service_name,
+                "severity": i.severity,
+                "mttr_label": i.mttr_label,
+                "root_cause": i.root_cause,
+                "timeline_notes": i.timeline_notes,
+                "action_items": i.action_items,
+                "status": i.status,
+            }
+
         cards["gpu-nodes"] = [
-            {"title": n.name, "subtitle": n.specs, "detail": n.services, "badge": n.status}
+            {"title": n.name, "subtitle": n.specs, "detail": f"{n.services} · Disk {n.disk_pct}%", "badge": n.status}
             for n in nodes
         ]
         cards["uptime-services"] = [
             {"title": "peoplesync.in", "subtitle": "99.98%", "badge": "Up"},
             {"title": "VisionGate API", "subtitle": "99.91%", "badge": "Up"},
-            {"title": "COXBIT Portal", "subtitle": "99.2%", "badge": "Degraded"},
+            {"title": "COXBIT Portal", "subtitle": "99.2%", "badge": "Degraded" if any(i.status != "Resolved" for i in incidents) else "Up"},
         ]
         if nodes:
             progress["gpu-resources"] = [
@@ -679,6 +1050,9 @@ async def get_role_workspace(
         tables["domain-expiry"] = [
             [d.item_name, d.vendor, d.expires_label, d.auto_renew]
             for d in domains
+        ] + [
+            [f"{s.tool_name} ({s.seat_count} seats)", s.vendor, s.renewal_label, f"{_inr(s.monthly_cost_inr)}/mo"]
+            for s in saas_list
         ]
         tables["secrets-meta"] = [
             [s.key_name, s.environment, s.owner, s.last_rotated, s.status]
@@ -688,8 +1062,16 @@ async def get_role_workspace(
             [i.code, i.service_name, i.mttr_label, i.root_cause, i.status]
             for i in incidents
         ]
-        charts["cloud-bar"] = {"labels": ["OCI", "Render", "Cloudflare", "Vercel", "AWS"], "series": [[38, 12, 4, 9, 16]]}
-        alerts["infra-secrets"] = "Zero-plaintext policy: only metadata is stored. Values live in the vault."
+        provider_totals: dict[str, float] = {}
+        for c in clouds:
+            provider_totals[c.provider] = provider_totals.get(c.provider, 0.0) + float(c.monthly_cost_inr) / 1000.0
+        for s in saas_list:
+            provider_totals["SaaS"] = provider_totals.get("SaaS", 0.0) + float(s.monthly_cost_inr) / 1000.0
+        charts["cloud-bar"] = {
+            "labels": list(provider_totals.keys()) or ["OCI", "Render"],
+            "series": [[round(v, 1) for v in provider_totals.values()] or [14.2, 6.8]],
+        }
+        alerts["infra-secrets"] = "Zero-plaintext policy: only metadata is stored. 90-day rotation & offboarding checks enforced."
 
     # Module 9: Knowledge Base
     if can_kb_read:
@@ -697,10 +1079,13 @@ async def get_role_workspace(
         sops = (await db.scalars(select(SopItem))).all()
         adrs = (await db.scalars(select(AdrRecord))).all()
         moms = (await db.scalars(select(MeetingMinuteAction))).all()
+        assets_kb = (await db.scalars(select(BrandAsset))).all()
 
         wiki_pages = [
             {
                 "id": w.slug,
+                "db_id": w.id,
+                "version_num": w.version_num,
                 "section": w.section,
                 "title": w.title,
                 "meta": w.meta_label,
@@ -709,11 +1094,65 @@ async def get_role_workspace(
             }
             for w in wikis
         ]
+        for s in sops:
+            confs = list(s.read_confirmations or [])
+            sop_details.append(
+                {
+                    "id": s.id,
+                    "title": s.title,
+                    "department": s.department,
+                    "department_steps": s.department_steps,
+                    "content_markdown": s.content_markdown,
+                    "read_stats": s.read_stats,
+                    "read_confirmations": confs,
+                    "confirmed_by_me": any(
+                        c.get("user_id") == user.id or c.get("user_name") == user.full_name for c in confs
+                    ),
+                }
+            )
         cards["sops-cards"] = [
             {"title": s.title, "subtitle": s.department_steps, "detail": s.read_stats}
             for s in sops
         ]
+        adr_ids = [a.id for a in adrs]
+        for a in adrs:
+            adr_details[a.id] = {
+                "id": a.id,
+                "code": a.code,
+                "title": a.title,
+                "status": a.status,
+                "date_label": a.date_label,
+                "author": a.author,
+                "context_md": a.context_md,
+                "decision_md": a.decision_md,
+                "consequences_md": a.consequences_md,
+            }
         tables["adr-log"] = [[a.code, a.title, a.status, a.date_label, a.author] for a in adrs]
+        mom_items = [
+            {
+                "id": m.id,
+                "meeting_title": m.meeting_title,
+                "attendees": m.attendees,
+                "agenda_notes": m.agenda_notes,
+                "owner_name": m.owner_name,
+                "action_text": m.action_text,
+                "done": m.done,
+                "converted_task_code": m.converted_task_code,
+            }
+            for m in moms
+        ]
+        brand_assets = [
+            {
+                "id": ba.id,
+                "asset_name": ba.asset_name,
+                "category": ba.category,
+                "format_label": ba.format_label,
+                "description": ba.description,
+                "hex_or_meta": ba.hex_or_meta,
+                "file_size_label": ba.file_size_label,
+            }
+            for ba in assets_kb
+        ]
         checklists["mom-sprint-review"] = {
             "items": [m.action_text for m in moms],
             "done": sum(1 for m in moms if m.done),
@@ -721,7 +1160,7 @@ async def get_role_workspace(
 
     # Module 10: Admin & Audit
     if can_admin_read or can_dash:
-        audits = (await db.scalars(select(AuditLog).order_by(desc(AuditLog.timestamp)).limit(25))).all()
+        audits = (await db.scalars(select(AuditLog).order_by(desc(AuditLog.timestamp)).limit(40))).all()
         tables["audit-stream"] = [
             [a.timestamp.strftime("%H:%M:%S"), a.actor_name, a.ip_address, a.module, a.action, a.entity_id]
             for a in audits
@@ -730,18 +1169,128 @@ async def get_role_workspace(
             [a.timestamp.strftime("%H:%M"), a.actor_name, a.module, a.action]
             for a in audits[:8]
         ]
+        audit_ids = [a.id for a in audits]
+        audit_details = {
+            a.id: {
+                "id": a.id,
+                "timestamp": a.timestamp.strftime("%d %b %H:%M:%S"),
+                "actor_id": a.actor_id,
+                "actor_name": a.actor_name,
+                "ip_address": a.ip_address,
+                "module": a.module,
+                "action": a.action,
+                "entity_type": a.entity_type,
+                "entity_id": a.entity_id,
+                "old_values": a.old_values,
+                "new_values": a.new_values,
+            }
+            for a in audits
+        }
 
     if can_admin_read:
         users_all = (await db.scalars(select(User).where(User.deleted_at.is_(None)))).all()
+        user_by_id = {u.id: u for u in users_all}
         rules_all = (await db.scalars(select(AutomationRule))).all()
-        webhooks = (await db.scalars(select(WebhookDelivery))).all()
+        webhooks = (await db.scalars(select(WebhookDelivery).order_by(desc(WebhookDelivery.created_at)).limit(20))).all()
+        sessions_all = (await db.scalars(select(UserSession).order_by(desc(UserSession.created_at)).limit(50))).all()
+        backups_all = (await db.scalars(select(BackupSnapshot).order_by(desc(BackupSnapshot.created_at)).limit(15))).all()
+        roles_db = {r.name: r for r in (await db.scalars(select(Role))).all()}
+        perm_rows = (await db.scalars(select(RolePermission))).all()
+
+        rbac_matrix_out = {r: list(lvls) for r, lvls in DEFAULT_RBAC_MATRIX.items()}
+        for rname in roles_db:
+            if rname not in rbac_matrix_out:
+                rbac_matrix_out[rname] = ["N"] * 10
+        for pr in perm_rows:
+            if pr.role_name not in rbac_matrix_out:
+                rbac_matrix_out[pr.role_name] = ["N"] * 10
+            if 1 <= pr.module_id <= 10:
+                rbac_matrix_out[pr.role_name][pr.module_id - 1] = pr.access_level
+
+        roles_list = [
+            {
+                "name": rname,
+                "display_name": roles_db[rname].display_name if rname in roles_db else rname,
+                "description": roles_db[rname].description if rname in roles_db else "",
+                "is_system": roles_db[rname].is_system if rname in roles_db else (rname in DEFAULT_RBAC_MATRIX),
+                "permissions": lvls,
+            }
+            for rname, lvls in rbac_matrix_out.items()
+        ]
+
+        admin_users = [
+            {
+                "id": u.id,
+                "email": u.email,
+                "full_name": u.full_name,
+                "role_name": u.role_name,
+                "mfa_enabled": u.mfa_enabled,
+                "status": u.status,
+                "must_reset_password": bool(u.must_reset_password),
+                "last_active_at": u.last_active_at.strftime("%d %b %H:%M") if u.last_active_at else "Never",
+            }
+            for u in users_all
+        ]
+        admin_sessions = [
+            {
+                "id": s.id,
+                "user_id": s.user_id,
+                "full_name": user_by_id[s.user_id].full_name if s.user_id in user_by_id else "Unknown",
+                "email": user_by_id[s.user_id].email if s.user_id in user_by_id else "",
+                "role_name": user_by_id[s.user_id].role_name if s.user_id in user_by_id else "",
+                "ip_address": s.ip_address,
+                "user_agent": s.user_agent,
+                "revoked": s.revoked,
+                "created_at": s.created_at.strftime("%d %b %H:%M"),
+            }
+            for s in sessions_all
+        ]
+        automation_rules = [
+            {
+                "id": r.id,
+                "name": r.name,
+                "trigger_event": r.trigger_event,
+                "condition_expr": r.condition_expr,
+                "action_expr": r.action_expr,
+                "is_active": r.is_active,
+                "last_fired_at": r.last_fired_at.strftime("%d %b %H:%M") if r.last_fired_at else "Not run",
+            }
+            for r in rules_all
+        ]
+        backup_snapshots = [
+            {
+                "id": b.id,
+                "engine": b.engine,
+                "artifact_path": b.artifact_path,
+                "size_bytes": b.size_bytes,
+                "sha256_checksum": b.sha256_checksum,
+                "restore_verified": b.restore_verified,
+                "tables_verified": b.tables_verified,
+                "rpo_target": b.rpo_target,
+                "status": b.status,
+                "triggered_by": b.triggered_by,
+                "created_at": b.created_at.strftime("%d %b %H:%M"),
+            }
+            for b in backups_all
+        ]
 
         tables["user-directory"] = [
-            [u.full_name, u.role_name, "Enforced" if u.mfa_enabled else "Off", "Live", u.status]
+            [
+                u.full_name,
+                u.role_name,
+                "Enforced" if u.mfa_enabled else "Off",
+                u.last_active_at.strftime("%d %b %H:%M") if u.last_active_at else "Live",
+                "Reset Req" if u.must_reset_password else u.status,
+            ]
             for u in users_all
         ]
         tables["rule-exec"] = [
-            [r.name, r.trigger_event, "Success", "Today"]
+            [
+                r.name,
+                r.trigger_event,
+                "Active" if r.is_active else "Paused",
+                r.last_fired_at.strftime("%d %b %H:%M") if r.last_fired_at else "Ready",
+            ]
             for r in rules_all
         ]
         cards["webhooks-cards"] = [
@@ -750,11 +1299,12 @@ async def get_role_workspace(
         ]
         if rules_all:
             first_rule_id = rules_all[0].id
+        latest_snap = backups_all[0] if backups_all else None
         kpis["admin-backup"] = [
-            {"label": "Last backup", "value": "02:00 IST", "delta": "OK"},
-            {"label": "RPO", "value": "< 24 h", "delta": "+0"},
-            {"label": "Restore check", "value": "Weekly pass", "delta": "OK"},
-            {"label": "Queue depth", "value": "3", "delta": "-2"},
+            {"label": "Last backup", "value": latest_snap.created_at.strftime("%H:%M IST") if latest_snap else "02:00 IST", "delta": latest_snap.status if latest_snap else "OK"},
+            {"label": "RPO", "value": latest_snap.rpo_target if latest_snap else "< 24 h", "delta": "+0"},
+            {"label": "Restore check", "value": f"Verified ({latest_snap.tables_verified} tbl)" if latest_snap and latest_snap.restore_verified else "Pending", "delta": latest_snap.sha256_checksum[:8] if latest_snap else "OK"},
+            {"label": "Active sessions", "value": str(sum(1 for s in sessions_all if not s.revoked)), "delta": f"{len(users_all)} users"},
         ]
         progress["backup-storage"] = [
             {"label": "Postgres", "percent": 41},
@@ -916,6 +1466,46 @@ async def get_role_workspace(
         "bugIds": bug_ids,
         "taskDetails": task_details,
         "projectOptions": project_options,
+        "internIds": intern_ids,
+        "certIds": cert_ids,
+        "scorecardsByApplicant": scorecards_by_applicant,
+        "internDetails": intern_details,
+        "employeeDetails": employee_details,
+        "okrDetails": okr_details,
+        "appraisalIds": appraisal_ids,
+        "appraisalDetails": appraisal_details,
+        "policiesPending": policies_pending,
+        "crmAccountIds": crm_account_ids,
+        "crmAccountDetails": crm_account_details,
+        "quotationIds": quotation_ids,
+        "dealDetails": deal_details,
+        "grantIds": grant_ids,
+        "trancheIds": tranche_ids,
+        "trancheDetails": tranche_details,
+        "partnerIds": partner_ids,
+        "partnerDetails": partner_details,
+        "obligationIds": obligation_ids,
+        "obligationDetails": obligation_details,
+        "vaultDetails": vault_details,
+        "annualStatutoryEvents": annual_statutory_events,
+        "assetIds": asset_ids,
+        "assetDetails": asset_details,
+        "secretIds": secret_ids,
+        "incidentIds": incident_ids,
+        "incidentDetails": incident_details,
+        "sopDetails": sop_details,
+        "adrIds": adr_ids,
+        "adrDetails": adr_details,
+        "momItems": mom_items,
+        "brandAssets": brand_assets,
+        "adminUsers": admin_users,
+        "adminSessions": admin_sessions,
+        "automationRules": automation_rules,
+        "auditIds": audit_ids,
+        "auditDetails": audit_details,
+        "backupSnapshots": backup_snapshots,
+        "rolesList": roles_list,
+        "rbacMatrix": rbac_matrix_out,
         "firstRuleId": first_rule_id,
         "firstCert": first_cert,
     }

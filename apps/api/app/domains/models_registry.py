@@ -6,13 +6,16 @@ from app.domains.compliance.models import (  # noqa: F401
     GrantTranche,
     KnowledgePartner,
     LegalDocument,
+    VaultFile,
 )
 from app.domains.crm.models import (  # noqa: F401
+    Contact,
     Contract,
     CrmAccount,
     Deal,
     InteractionLog,
     Quotation,
+    QuotationItem,
 )
 from app.domains.finance.models import (  # noqa: F401
     Account,
@@ -29,15 +32,22 @@ from app.domains.finance.models import (  # noqa: F401
     Payslip,
 )
 from app.domains.hrms.models import (  # noqa: F401
+    AppraisalReview,
+    AttendanceLock,
     AttendanceLog,
+    AttendanceRegularization,
     EmployeeProfile,
+    Holiday,
     LeaveRequest,
+    LeaveType,
     OKR,
     PolicyAcknowledgment,
+    UserPolicyAcceptance,
 )
 from app.domains.iam_audit.models import (  # noqa: F401
     AuditLog,
     AutomationRule,
+    BackupSnapshot,
     NotificationItem,
     Role,
     RolePermission,
@@ -46,10 +56,12 @@ from app.domains.iam_audit.models import (  # noqa: F401
     WebhookDelivery,
 )
 from app.domains.infra.models import (  # noqa: F401
+    AssetAssignment,
     CloudResource,
     DomainSslLicense,
     HardwareAsset,
     Incident,
+    SaasLicense,
     SecretMetadata,
     ServerGpuNode,
 )
@@ -59,13 +71,16 @@ from app.domains.internships.models import (  # noqa: F401
     Cohort,
     Intern,
     InternStandup,
+    InterviewScorecard,
     MentorReview,
 )
 from app.domains.kb.models import (  # noqa: F401
     AdrRecord,
+    BrandAsset,
     MeetingMinuteAction,
     SopItem,
     WikiPage,
+    WikiRevision,
 )
 from app.domains.projects.models import (  # noqa: F401
     BugReport,
